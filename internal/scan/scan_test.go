@@ -3,6 +3,7 @@ package scan_test
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -256,4 +257,18 @@ func TestScan_QuotedRoleNames(t *testing.T) {
 		}
 	}
 	assert.True(t, future, "a default ACL granting to \"Weird Role\" must be reported")
+}
+
+func TestScan_ReadOnlyNameWithIndirectWrites(t *testing.T) {
+	dsn := roleDSN(t, "AGENT_DB_SCAN_TEST_AGENT_RO_DSN", "agent_ro")
+	rep, err := scan.Scan(context.Background(), dsn, scan.Options{SchemaFilter: "app"})
+	require.NoError(t, err)
+
+	var found bool
+	for _, w := range rep.Warnings {
+		if strings.Contains(w, "app.purge_widgets()") {
+			found = true
+		}
+	}
+	assert.True(t, found, "agent_ro's name implies read-only but it can write through purge_widgets; got %v", rep.Warnings)
 }

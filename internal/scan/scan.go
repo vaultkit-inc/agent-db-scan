@@ -129,7 +129,7 @@ func Scan(ctx context.Context, dsn string, opts Options) (rep *domain.Report, er
 		return nil, err
 	}
 
-	access, warnings, err := classify.NewClassifier().Classify(access, login)
+	access, warnings, err := classify.NewClassifier().Classify(access, indirectWritePaths, login)
 	if err != nil {
 		return nil, err
 	}
