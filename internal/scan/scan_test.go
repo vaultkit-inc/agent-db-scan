@@ -362,3 +362,19 @@ func TestScan_SetRoleToFunctionOwner(t *testing.T) {
 	_, ok := findIndirect(rep.IndirectWritePaths, "app", "rotate_secret")
 	assert.False(t, ok, "SET ROLE app_admin already gives app_admin's rights; its own function adds nothing")
 }
+
+func TestScan_SchemaFilterAppliesToFutureAccess(t *testing.T) {
+	dsn := roleDSN(t, "AGENT_DB_SCAN_TEST_AGENT_RO_DSN", "agent_ro")
+	rep, err := scan.Scan(context.Background(), dsn, scan.Options{SchemaFilter: "edge"})
+	require.NoError(t, err)
+
+	var databaseWide bool
+	for _, f := range rep.FutureAccess {
+		assert.Contains(t, []string{"", "edge"}, f.Schema,
+			"with --schema edge, a rule for schema %q must not be reported", f.Schema)
+		if f.Schema == "" && f.CreatorRole == "app_admin" {
+			databaseWide = true
+		}
+	}
+	assert.True(t, databaseWide, "database-wide rules still apply to new objects in edge")
+}

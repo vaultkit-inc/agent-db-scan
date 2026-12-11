@@ -71,7 +71,7 @@ func Scan(ctx context.Context, dsn string, opts Options) (rep *domain.Report, er
 			return qerr
 		}
 
-		defaultACLs, qerr = catalog.NewDefaultACLReader(tx).ListDefaultACLs(ctx)
+		defaultACLs, qerr = catalog.NewDefaultACLReader(tx).ListDefaultACLs(ctx, opts.SchemaFilter)
 		if qerr != nil {
 			return qerr
 		}

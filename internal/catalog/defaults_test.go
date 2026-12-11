@@ -23,7 +23,7 @@ func listDefaultACLs(t *testing.T) []catalog.DefaultACLEntry {
 	err = m.Query(context.Background(), func(ctx context.Context, tx pgx.Tx) error {
 		d := catalog.NewDefaultACLReader(tx)
 		var qerr error
-		entries, qerr = d.ListDefaultACLs(ctx)
+		entries, qerr = d.ListDefaultACLs(ctx, "")
 		return qerr
 	})
 	require.NoError(t, err)
