@@ -48,7 +48,7 @@ func (d *DefaultACLReader) ListDefaultACLs(ctx context.Context) ([]DefaultACLEnt
 			r.rolname,
 			n.nspname,
 			a.defaclobjtype::text,
-			a.defaclacl::text[]
+			`+aclJSON("a.defaclacl")+`
 		FROM pg_default_acl a
 		JOIN pg_roles r ON r.oid = a.defaclrole
 		LEFT JOIN pg_namespace n ON n.oid = a.defaclnamespace
@@ -63,9 +63,9 @@ func (d *DefaultACLReader) ListDefaultACLs(ctx context.Context) ([]DefaultACLEnt
 		var (
 			role, objType string
 			schema        *string // nullable: defaclnamespace can be NULL (database-wide)
-			aclText       []string
+			aclJSONText   []byte
 		)
-		if err := rows.Scan(&role, &schema, &objType, &aclText); err != nil {
+		if err := rows.Scan(&role, &schema, &objType, &aclJSONText); err != nil {
 			return nil, err
 		}
 
@@ -74,7 +74,7 @@ func (d *DefaultACLReader) ListDefaultACLs(ctx context.Context) ([]DefaultACLEnt
 			continue // e.g. "T" (types) — no domain.ObjectKind equivalent yet
 		}
 
-		acl, err := parseACL(aclText)
+		acl, err := decodeACL(aclJSONText)
 		if err != nil {
 			return nil, fmt.Errorf("parsing default acl for role %s: %w", role, err)
 		}

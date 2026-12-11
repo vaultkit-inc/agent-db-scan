@@ -229,3 +229,31 @@ func TestScan_PredefinedRoles(t *testing.T) {
 		assert.True(t, found, "pg_write_all_data applies to tables created later by any role")
 	})
 }
+
+func TestScan_QuotedRoleNames(t *testing.T) {
+	dsn := roleDSN(t, "AGENT_DB_SCAN_TEST_WEIRD_MEMBER_DSN", "weird_member")
+	rep, err := scan.Scan(context.Background(), dsn, scan.Options{SchemaFilter: "edge"})
+	require.NoError(t, err)
+
+	granted, ok := findAccess(rep.Access, "edge", "quoted_grant")
+	require.True(t, ok, "a grant to \"Weird Role\" must be reported")
+	assert.Equal(t, domain.AccessRead, granted.Level)
+	src, ok := findSourceByRole(granted.Sources, "Weird Role")
+	require.True(t, ok)
+	assert.Equal(t, "inherited", src.Kind)
+
+	owned, ok := findAccess(rep.Access, "edge", "quoted_owner")
+	require.True(t, ok, "ownership by \"Weird Role\" must be reported")
+	assert.Equal(t, domain.AccessAdmin, owned.Level)
+
+	_, ok = findIndirect(rep.IndirectWritePaths, "edge", "quoted_definer")
+	assert.True(t, ok, "EXECUTE granted to \"Weird Role\" must be reported")
+
+	var future bool
+	for _, f := range rep.FutureAccess {
+		if f.Schema == "edge" {
+			_, future = findSourceByRole(f.Sources, "Weird Role")
+		}
+	}
+	assert.True(t, future, "a default ACL granting to \"Weird Role\" must be reported")
+}

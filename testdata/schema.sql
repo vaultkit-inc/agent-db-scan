@@ -134,3 +134,31 @@ GRANT pg_write_all_data TO data_ops;
 CREATE ROLE agent_alldata LOGIN PASSWORD 'agent_alldata';
 GRANT pg_read_all_data TO agent_alldata;
 GRANT data_ops TO agent_alldata;
+
+-- Role names that need quoting ---------------------------------------------
+
+-- aclitem text quotes these ("\"Weird Role\"=r/..."), so reading grantees
+-- from that text misses them. Every place a role name appears is covered:
+-- a table grant, an owner, a function EXECUTE grant and a default ACL.
+CREATE SCHEMA edge;
+GRANT USAGE ON SCHEMA edge TO PUBLIC;
+
+CREATE ROLE "Weird Role" NOLOGIN;
+CREATE ROLE weird_member LOGIN PASSWORD 'weird_member';
+GRANT "Weird Role" TO weird_member;
+
+CREATE TABLE edge.quoted_grant (id int);
+GRANT SELECT ON edge.quoted_grant TO "Weird Role";
+
+CREATE TABLE edge.quoted_owner (id int);
+ALTER TABLE edge.quoted_owner OWNER TO "Weird Role";
+
+CREATE FUNCTION edge.quoted_definer() RETURNS void
+LANGUAGE sql SECURITY DEFINER
+SET search_path = edge, pg_temp
+AS $$ SELECT 1 $$;
+REVOKE EXECUTE ON FUNCTION edge.quoted_definer() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION edge.quoted_definer() TO "Weird Role";
+
+ALTER DEFAULT PRIVILEGES FOR ROLE app_admin IN SCHEMA edge
+    GRANT INSERT ON TABLES TO "Weird Role";

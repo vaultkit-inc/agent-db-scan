@@ -44,10 +44,11 @@ var AccessLevelRank = map[AccessLevel]int{
 // ACLEntry mirrors a single entry from a Postgres aclitem array (e.g. one
 // grantee's slice of a relacl or pg_default_acl.defaclacl).
 type ACLEntry struct {
-	Grantee     string   // role name, or "" / "PUBLIC" for a PUBLIC grant
-	Privileges  []string // e.g. "SELECT", "INSERT", "UPDATE", "REFERENCES"
-	GrantedBy   string
-	GrantOption bool
+	Grantee             string   // role name, or "" for a PUBLIC grant
+	Privileges          []string // e.g. "SELECT", "INSERT", "UPDATE", "REFERENCES"
+	GrantedBy           string
+	GrantOption         bool     // true if any privilege in this entry is grantable
+	GrantablePrivileges []string `json:",omitempty"` // the privileges held WITH GRANT OPTION
 }
 
 // Role represents one row of pg_roles plus its direct pg_auth_members edges.
