@@ -297,6 +297,14 @@ func renderSummary(
 		)
 	}
 
+	if len(rep.PredefinedRoles) > 0 {
+		names := make([]string, 0, len(rep.PredefinedRoles))
+		for _, p := range rep.PredefinedRoles {
+			names = append(names, p.Role)
+		}
+		fmt.Fprintf(tw, "  Predefined roles\t%s\n", strings.Join(names, ", "))
+	}
+
 	if s.owned > 0 {
 		fmt.Fprintf(
 			tw,
@@ -639,7 +647,7 @@ func renderFutureAccess(
 			if _, err := fmt.Fprintf(
 				w,
 				"  New objects created by %s database-wide:\n",
-				key.creator,
+				creatorName(key.creator),
 			); err != nil {
 				return err
 			}
@@ -647,7 +655,7 @@ func renderFutureAccess(
 			if _, err := fmt.Fprintf(
 				w,
 				"  New objects created by %s in %s:\n",
-				key.creator,
+				creatorName(key.creator),
 				key.schema,
 			); err != nil {
 				return err
@@ -696,6 +704,16 @@ func renderFutureAccess(
 	return err
 }
 
+// creatorName renders a FUTURE ACCESS creator. An empty CreatorRole means
+// the rule covers objects created by any role (predefined roles and
+// Postgres's built-in defaults).
+func creatorName(creator string) string {
+	if creator == "" {
+		return "any role"
+	}
+	return creator
+}
+
 // renderFutureAccessFlat is the verbose FUTURE ACCESS view: one row per
 // default-privilege rule, in the report's original order.
 func renderFutureAccessFlat(w io.Writer, rep *domain.Report) error {
@@ -713,7 +731,7 @@ func renderFutureAccessFlat(w io.Writer, rep *domain.Report) error {
 			tw,
 			"  %s\t%s\t%s\t%s\t%s\n",
 			schema,
-			access.CreatorRole,
+			creatorName(access.CreatorRole),
 			access.ObjectKind,
 			formatPrivileges(access.Privileges),
 			formatSourcesFull(access.Sources),

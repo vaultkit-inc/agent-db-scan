@@ -77,7 +77,7 @@ type DBObject struct {
 type AccessSource struct {
 	Role       string   // role name this source came through ("" for PUBLIC/ownership if not role-shaped)
 	Privileges []string // privileges this specific source contributes
-	Kind       string   // "direct", "inherited", "public", "ownership"
+	Kind       string   // "direct", "inherited", "public", "ownership", "predefined", "superuser"
 	Inherited  bool     `json:",omitempty"` // Kind "ownership" only: Role owns the object and the login holds its rights through membership
 }
 
@@ -121,7 +121,9 @@ type EffectiveAccess struct {
 
 // ForwardLookingAccess is a default privilege that will automatically
 // apply to a future object matching ObjectKind, created by CreatorRole,
-// in Schema (or database-wide if Schema == ""). It does not describe
+// in Schema (or database-wide if Schema == ""). CreatorRole is "" when the
+// rule applies to objects created by any role (predefined roles, built-in
+// defaults). It does not describe
 // access to anything that exists yet — Postgres has no object to point
 // to, only a standing rule that a future one will be covered — so this
 // is intentionally a separate type from EffectiveAccess rather than a
@@ -141,7 +143,16 @@ type Report struct {
 	Access             []EffectiveAccess
 	FutureAccess       []ForwardLookingAccess
 	IndirectWritePaths []IndirectWritePath
+	PredefinedRoles    []PredefinedRole
 	Warnings           []string
+}
+
+// PredefinedRole is a built-in pg_* role the login holds, such as
+// pg_read_all_data. Some of these grant access to every table without any
+// ACL entry on the tables themselves, so they have to be reported apart.
+type PredefinedRole struct {
+	Role   string
+	Effect string // short description of what membership allows
 }
 
 // SecurityDefinerFunction is a function or procedure marked SECURITY DEFINER:

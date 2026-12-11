@@ -109,6 +109,13 @@ func (r *Resolver) Resolve(ctx context.Context, in Input) ([]domain.EffectiveAcc
 			}
 		}
 
+		// Predefined roles such as pg_write_all_data grant access without
+		// appearing in the object's ACL.
+		for _, src := range predefinedSources(in.EffectiveRoles, obj.Kind) {
+			sources = append(sources, src)
+			privileges = unionPrivileges(privileges, src.Privileges)
+		}
+
 		if len(sources) == 0 {
 			continue // no access at all — omit rather than report AccessNone
 		}
@@ -188,6 +195,8 @@ func (r *Resolver) ResolveFuture(ctx context.Context, in Input) ([]domain.Forwar
 			Sources:     sources,
 		})
 	}
+
+	results = append(results, predefinedFutureAccess(in.EffectiveRoles)...)
 
 	return results, nil
 }

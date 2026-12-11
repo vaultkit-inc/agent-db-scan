@@ -124,7 +124,7 @@ func Scan(ctx context.Context, dsn string, opts Options) (rep *domain.Report, er
 		return nil, err
 	}
 
-	indirectWritePaths, err := resolver.ResolveIndirectWritePaths(ctx, input) // new
+	indirectWritePaths, err := resolver.ResolveIndirectWritePaths(ctx, input)
 	if err != nil {
 		return nil, err
 	}
@@ -134,12 +134,16 @@ func Scan(ctx context.Context, dsn string, opts Options) (rep *domain.Report, er
 		return nil, err
 	}
 
+	predefinedRoles := resolver.ResolvePredefinedRoles(input)
+	warnings = append(warnings, privileges.PredefinedRoleWarnings(login, predefinedRoles)...)
+
 	return &domain.Report{
 		Login:              login,
 		ScannedAt:          scannedAt,
 		Access:             access,
 		FutureAccess:       futureAccess,
 		IndirectWritePaths: indirectWritePaths,
+		PredefinedRoles:    predefinedRoles,
 		Warnings:           warnings,
 	}, nil
 }

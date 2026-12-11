@@ -168,3 +168,64 @@ func TestScan(t *testing.T) {
 		assert.Equal(t, "app_reader", rotate.Sources[0].Role)
 	})
 }
+
+func findSourceByRole(sources []domain.AccessSource, role string) (domain.AccessSource, bool) {
+	for _, s := range sources {
+		if s.Role == role {
+			return s, true
+		}
+	}
+	return domain.AccessSource{}, false
+}
+
+func TestScan_PredefinedRoles(t *testing.T) {
+	dsn := roleDSN(t, "AGENT_DB_SCAN_TEST_AGENT_ALLDATA_DSN", "agent_alldata")
+	rep, err := scan.Scan(context.Background(), dsn, scan.Options{SchemaFilter: "app"})
+	require.NoError(t, err)
+
+	t.Run("pg_write_all_data, inherited through a group, gives write on every table", func(t *testing.T) {
+		for _, name := range []string{"widgets", "secrets", "audit_log"} {
+			a, ok := findAccess(rep.Access, "app", name)
+			require.True(t, ok, "app.%s should be reported", name)
+			assert.Equal(t, domain.AccessWrite, a.Level, "app.%s", name)
+
+			w, ok := findSourceByRole(a.Sources, "pg_write_all_data")
+			require.True(t, ok, "app.%s should name pg_write_all_data as a source", name)
+			assert.Equal(t, "predefined", w.Kind)
+			assert.ElementsMatch(t, []string{"INSERT", "UPDATE", "DELETE"}, w.Privileges)
+
+			r, ok := findSourceByRole(a.Sources, "pg_read_all_data")
+			require.True(t, ok, "app.%s should name pg_read_all_data as a source", name)
+			assert.Equal(t, "predefined", r.Kind)
+			assert.Equal(t, []string{"SELECT"}, r.Privileges)
+		}
+	})
+
+	t.Run("sequences get SELECT and UPDATE", func(t *testing.T) {
+		seq, ok := findAccess(rep.Access, "app", "secrets_id_seq")
+		require.True(t, ok)
+		assert.Equal(t, domain.AccessWrite, seq.Level)
+		assert.ElementsMatch(t, []string{"SELECT", "UPDATE"}, seq.Privileges)
+	})
+
+	t.Run("the predefined roles are listed on the report", func(t *testing.T) {
+		names := map[string]bool{}
+		for _, p := range rep.PredefinedRoles {
+			names[p.Role] = true
+		}
+		assert.True(t, names["pg_read_all_data"])
+		assert.True(t, names["pg_write_all_data"])
+	})
+
+	t.Run("future tables are covered too", func(t *testing.T) {
+		var found bool
+		for _, f := range rep.FutureAccess {
+			if f.CreatorRole == "" && f.ObjectKind == domain.KindTable {
+				if _, ok := findSourceByRole(f.Sources, "pg_write_all_data"); ok {
+					found = true
+				}
+			}
+		}
+		assert.True(t, found, "pg_write_all_data applies to tables created later by any role")
+	})
+}

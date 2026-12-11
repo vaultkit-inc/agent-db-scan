@@ -123,3 +123,14 @@ AS $$ SELECT count(*) FROM app.widgets $$;
 CREATE ROLE agent_ro LOGIN PASSWORD 'agent_ro';
 GRANT app_reader TO agent_ro;
 GRANT USAGE ON SCHEMA app TO agent_ro;
+-- Predefined roles ---------------------------------------------------------
+
+-- pg_read_all_data / pg_write_all_data grant data access without any ACL
+-- entry on the objects themselves. agent_alldata gets read directly and
+-- write through a group role, so both the direct and the inherited path are
+-- exercised.
+CREATE ROLE data_ops NOLOGIN;
+GRANT pg_write_all_data TO data_ops;
+CREATE ROLE agent_alldata LOGIN PASSWORD 'agent_alldata';
+GRANT pg_read_all_data TO agent_alldata;
+GRANT data_ops TO agent_alldata;
