@@ -1,8 +1,8 @@
 // Package privileges is the Privilege Resolver: it combines everything the
 // catalog and role graph packages read — direct grants, inherited grants,
-// PUBLIC grants, ownership, and default privileges — into one
-// domain.EffectiveAccess per object, with a human-readable explanation of
-// why the access exists.
+// PUBLIC grants, ownership, predefined roles, access reachable with SET
+// ROLE, and default privileges — into one domain.EffectiveAccess per object,
+// with a human-readable explanation of why the access exists.
 package privileges
 
 import (
@@ -52,10 +52,9 @@ var ownerPrivileges = map[domain.ObjectKind][]string{
 // login has any access to. Objects with no applicable grant are omitted —
 // this reports access, not the absence of it.
 //
-// Default privileges (in.DefaultACLs) are deliberately NOT handled here —
+// Default privileges (in.DefaultACLs) are deliberately NOT handled here:
 // they describe access to objects that don't exist yet, which doesn't fit
-// EffectiveAccess's Object field. That needs its own method and a new
-// domain type once we design it — see the note below the code.
+// EffectiveAccess's Object field. ResolveFuture handles them.
 func (r *Resolver) Resolve(ctx context.Context, in Input) ([]domain.EffectiveAccess, error) {
 	if in.IsSuperuser {
 		return r.resolveSuperuser(in), nil
