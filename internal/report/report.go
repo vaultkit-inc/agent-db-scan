@@ -745,10 +745,11 @@ func renderFutureAccess(
 		for _, access := range entries {
 			fmt.Fprintf(
 				tw,
-				"    %s\t%s\tvia %s\n",
+				"    %s\t%s\tvia %s%s\n",
 				access.ObjectKind,
 				formatPrivileges(access.Privileges),
 				formatSources(access.Sources),
+				futureNote(access.Note),
 			)
 		}
 
@@ -798,7 +799,7 @@ func renderFutureAccessFlat(w io.Writer, rep *domain.Report) error {
 			creatorName(access.CreatorRole),
 			access.ObjectKind,
 			formatPrivileges(access.Privileges),
-			formatSourcesFull(access.Sources),
+			formatSourcesFull(access.Sources)+futureNote(access.Note),
 		)
 	}
 
@@ -809,6 +810,14 @@ func renderFutureAccessFlat(w io.Writer, rep *domain.Report) error {
 	_, err := fmt.Fprintln(w)
 
 	return err
+}
+
+// futureNote renders a FUTURE ACCESS note after the sources.
+func futureNote(note string) string {
+	if note == "" {
+		return ""
+	}
+	return " (" + note + ")"
 }
 
 // renderWarnings prints warnings already generated elsewhere in the scanner.

@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/vaultkit-inc/agent-db-scan/internal/catalog"
 	"github.com/vaultkit-inc/agent-db-scan/internal/domain"
 	"github.com/vaultkit-inc/agent-db-scan/internal/privileges"
 )
@@ -67,4 +68,44 @@ func TestResolver_GrantOptionLevel(t *testing.T) {
 	assert.Equal(t, domain.AccessAdmin, level(domain.ACLEntry{
 		Grantee: "agent", Privileges: []string{"SELECT", "INSERT"}, GrantOption: true,
 	}), "an entry that doesn't say which privileges are grantable is treated as all of them")
+}
+
+func TestResolver_BuiltinFunctionExecute(t *testing.T) {
+	r := privileges.NewResolver()
+
+	builtin := func(t *testing.T, future []domain.ForwardLookingAccess) domain.ForwardLookingAccess {
+		t.Helper()
+		for _, f := range future {
+			if f.CreatorRole == "" && f.ObjectKind == domain.KindFunction {
+				return f
+			}
+		}
+		t.Fatalf("no built-in function rule in %+v", future)
+		return domain.ForwardLookingAccess{}
+	}
+
+	t.Run("new functions are executable by PUBLIC by default", func(t *testing.T) {
+		future, err := r.ResolveFuture(context.Background(), privileges.Input{
+			Login: "agent", EffectiveRoles: []string{"agent"},
+		})
+		require.NoError(t, err)
+		f := builtin(t, future)
+		assert.Equal(t, "", f.Schema)
+		assert.Equal(t, []string{"EXECUTE"}, f.Privileges)
+		require.Len(t, f.Sources, 1)
+		assert.Equal(t, "public", f.Sources[0].Kind)
+		assert.Contains(t, f.Note, "built-in default")
+	})
+
+	t.Run("creators whose database-wide default privileges revoke it are named", func(t *testing.T) {
+		future, err := r.ResolveFuture(context.Background(), privileges.Input{
+			Login: "agent", EffectiveRoles: []string{"agent"},
+			DefaultACLs: []catalog.DefaultACLEntry{{
+				Role: "locked_down", ObjectKind: domain.KindFunction,
+				ACL: []domain.ACLEntry{{Grantee: "locked_down", Privileges: []string{"EXECUTE"}}},
+			}},
+		})
+		require.NoError(t, err)
+		assert.Contains(t, builtin(t, future).Note, "except functions created by locked_down")
+	})
 }

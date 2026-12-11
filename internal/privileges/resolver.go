@@ -210,6 +210,7 @@ func (r *Resolver) ResolveFuture(ctx context.Context, in Input) ([]domain.Forwar
 	}
 
 	results = append(results, rs.predefinedFutureAccess()...)
+	results = append(results, builtinFunctionExecute(in.DefaultACLs))
 
 	return results, nil
 }

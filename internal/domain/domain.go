@@ -158,6 +158,7 @@ type ForwardLookingAccess struct {
 	ObjectKind  ObjectKind
 	Privileges  []string       // union of privileges the login would effectively get
 	Sources     []AccessSource // direct / inherited / public — same shape as EffectiveAccess.Sources
+	Note        string         `json:",omitempty"` // e.g. for Postgres's built-in defaults, which roles are exempt
 }
 
 // Report is the top-level scan result.
