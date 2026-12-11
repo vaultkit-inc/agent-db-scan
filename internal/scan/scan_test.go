@@ -403,3 +403,26 @@ func TestScan_SuperuserFlag(t *testing.T) {
 		assert.Equal(t, "set_role", src.Kind)
 	})
 }
+
+func TestScan_SuperuserOwnership(t *testing.T) {
+	rep, err := scan.Scan(context.Background(), testDSN(t), scan.Options{SchemaFilter: "app"})
+	require.NoError(t, err)
+
+	widgets, ok := findAccess(rep.Access, "app", "widgets")
+	require.True(t, ok)
+	assert.Equal(t, domain.AccessSuperuserEquivalent, widgets.Level)
+
+	var owned bool
+	for _, s := range widgets.Sources {
+		if s.Kind == "ownership" && s.Role == "agent_db_scan" {
+			owned = true
+		}
+	}
+	assert.True(t, owned, "the superuser owns app.widgets; ownership must be reported alongside superuser")
+
+	secrets, ok := findAccess(rep.Access, "app", "secrets")
+	require.True(t, ok)
+	for _, s := range secrets.Sources {
+		assert.NotEqual(t, "ownership", s.Kind, "app.secrets is owned by app_admin, not the superuser")
+	}
+}

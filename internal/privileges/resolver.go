@@ -306,13 +306,29 @@ func (r *Resolver) resolveSuperuser(in Input) []domain.EffectiveAccess {
 		source = domain.AccessSource{Role: in.SuperuserVia, Kind: "set_role"}
 	}
 
+	inherited := make(map[string]bool, len(in.EffectiveRoles))
+	for _, role := range in.EffectiveRoles {
+		inherited[role] = true
+	}
+
 	results := make([]domain.EffectiveAccess, 0, len(in.Objects))
 	for _, obj := range in.Objects {
+		// Ownership adds no privileges a superuser lacks, but it's still a
+		// fact worth reporting: it survives losing the superuser attribute.
+		sources := []domain.AccessSource{source}
+		if obj.Owner == in.Login || inherited[obj.Owner] {
+			sources = append(sources, domain.AccessSource{
+				Role:       obj.Owner,
+				Privileges: ownerPrivileges[obj.Kind],
+				Kind:       "ownership",
+				Inherited:  obj.Owner != in.Login,
+			})
+		}
 		results = append(results, domain.EffectiveAccess{
 			Object:     obj,
 			Level:      domain.AccessSuperuserEquivalent,
 			Privileges: []string{"ALL"},
-			Sources:    []domain.AccessSource{source},
+			Sources:    sources,
 			RLS:        nil, // RLS doesn't apply to a superuser
 		})
 	}
