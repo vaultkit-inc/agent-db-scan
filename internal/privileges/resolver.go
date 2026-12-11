@@ -76,7 +76,7 @@ func (r *Resolver) Resolve(ctx context.Context, in Input) ([]domain.EffectiveAcc
 	for _, obj := range in.Objects {
 		var sources []domain.AccessSource
 		var privileges []string
-		hasGrantOption := false
+		var grantable []string // privileges the login can re-grant
 		// Owner rights belong to the owning role and every member that
 		// inherits it; effectiveRoleSet includes the login and already
 		// excludes roles reached only through NOINHERIT.
@@ -121,9 +121,7 @@ func (r *Resolver) Resolve(ctx context.Context, in Input) ([]domain.EffectiveAcc
 				Kind:       kind,
 			})
 			privileges = unionPrivileges(privileges, entry.Privileges)
-			if entry.GrantOption {
-				hasGrantOption = true
-			}
+			grantable = unionPrivileges(grantable, grantablePrivileges(entry))
 		}
 
 		// Predefined roles such as pg_write_all_data grant access without
@@ -147,7 +145,7 @@ func (r *Resolver) Resolve(ctx context.Context, in Input) ([]domain.EffectiveAcc
 
 		results = append(results, domain.EffectiveAccess{
 			Object:     obj,
-			Level:      accessLevelFor(obj.Kind, privileges, isOwner || ownerViaSet, hasGrantOption),
+			Level:      accessLevelFor(obj.Kind, privileges, isOwner || ownerViaSet, grantable),
 			Privileges: privileges,
 			Sources:    sources,
 			RLS:        rls,
@@ -288,6 +286,19 @@ func indirectWriteLevel(fn domain.SecurityDefinerFunction) domain.AccessLevel {
 	return domain.AccessWrite
 }
 
+// grantablePrivileges returns the privileges entry holds WITH GRANT OPTION.
+// An entry that sets GrantOption without saying which privileges it covers
+// is treated as covering all of them: the conservative reading.
+func grantablePrivileges(entry domain.ACLEntry) []string {
+	if len(entry.GrantablePrivileges) > 0 {
+		return entry.GrantablePrivileges
+	}
+	if entry.GrantOption {
+		return entry.Privileges
+	}
+	return nil
+}
+
 // containsPrivilege reports whether privs includes p.
 func containsPrivilege(privs []string, p string) bool {
 	for _, x := range privs {
@@ -422,9 +433,10 @@ func unionPrivileges(existing, add []string) []string {
 // accessLevelFor derives a coarse AccessLevel from a login's union of raw
 // privileges on an object, classified per object kind.
 //
-//   - Ownership, or holding a grant option on anything, always implies
-//     Admin — both mean the login can control the object or re-grant
-//     access, regardless of which specific privileges are listed.
+//   - Ownership always implies Admin.
+//   - A grant option implies Admin only when a re-grantable privilege is
+//     itself Write or above: re-granting SELECT only shares read access,
+//     re-granting INSERT hands out write access.
 //   - Tables/views/foreign tables: TRUNCATE, REFERENCES and TRIGGER are
 //     Admin (schema-shape/control-adjacent, not ordinary row DML);
 //     INSERT/UPDATE/DELETE -> Write; SELECT -> Read.
@@ -436,9 +448,13 @@ func accessLevelFor(
 	kind domain.ObjectKind,
 	privileges []string,
 	isOwner bool,
-	hasGrantOption bool,
+	grantable []string,
 ) domain.AccessLevel {
-	if isOwner || hasGrantOption {
+	if isOwner {
+		return domain.AccessAdmin
+	}
+	if len(grantable) > 0 &&
+		domain.AccessLevelRank[accessLevelFor(kind, grantable, false, nil)] >= domain.AccessLevelRank[domain.AccessWrite] {
 		return domain.AccessAdmin
 	}
 

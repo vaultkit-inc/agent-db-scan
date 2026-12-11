@@ -38,3 +38,33 @@ func TestResolver_PredefinedRoles(t *testing.T) {
 	require.Len(t, warnings, 1)
 	assert.Contains(t, warnings[0], "pg_execute_server_program")
 }
+
+func TestResolver_GrantOptionLevel(t *testing.T) {
+	r := privileges.NewResolver()
+	level := func(entry domain.ACLEntry) domain.AccessLevel {
+		t.Helper()
+		in := privileges.Input{
+			Login:          "agent",
+			EffectiveRoles: []string{"agent"},
+			Objects:        []domain.DBObject{widgetsObject("admin", []domain.ACLEntry{entry})},
+		}
+		access, err := r.Resolve(context.Background(), in)
+		require.NoError(t, err)
+		require.Len(t, access, 1)
+		return access[0].Level
+	}
+
+	assert.Equal(t, domain.AccessRead, level(domain.ACLEntry{
+		Grantee: "agent", Privileges: []string{"SELECT"},
+		GrantOption: true, GrantablePrivileges: []string{"SELECT"},
+	}), "being able to re-grant SELECT only lets the login share read access")
+
+	assert.Equal(t, domain.AccessAdmin, level(domain.ACLEntry{
+		Grantee: "agent", Privileges: []string{"SELECT", "INSERT"},
+		GrantOption: true, GrantablePrivileges: []string{"INSERT"},
+	}), "re-granting a write privilege is admin")
+
+	assert.Equal(t, domain.AccessAdmin, level(domain.ACLEntry{
+		Grantee: "agent", Privileges: []string{"SELECT", "INSERT"}, GrantOption: true,
+	}), "an entry that doesn't say which privileges are grantable is treated as all of them")
+}
