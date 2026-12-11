@@ -25,13 +25,13 @@ func predefinedObjectPrivileges(role string, kind domain.ObjectKind) []string {
 	switch role {
 	case roleReadAllData:
 		switch kind {
-		case domain.KindTable, domain.KindView,
+		case domain.KindTable, domain.KindPartitionedTable, domain.KindView,
 			domain.KindMaterializedView, domain.KindForeignTable, domain.KindSequence:
 			return []string{"SELECT"}
 		}
 	case roleWriteAllData:
 		switch kind {
-		case domain.KindTable, domain.KindView, domain.KindForeignTable:
+		case domain.KindTable, domain.KindPartitionedTable, domain.KindView, domain.KindForeignTable:
 			return []string{"INSERT", "UPDATE", "DELETE"}
 		case domain.KindSequence:
 			return []string{"UPDATE"}

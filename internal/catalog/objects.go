@@ -23,6 +23,7 @@ func NewObjectReader(exec Executor) *ObjectReader {
 // KindFunction object would need its own reader against pg_proc.
 var relkindToKind = map[string]domain.ObjectKind{
 	"r": domain.KindTable,
+	"p": domain.KindPartitionedTable,
 	"v": domain.KindView,
 	"m": domain.KindMaterializedView,
 	"S": domain.KindSequence,
@@ -52,7 +53,7 @@ func (o *ObjectReader) ListObjects(ctx context.Context, schemaFilter string, inc
     FROM pg_class c
     JOIN pg_namespace n ON n.oid = c.relnamespace
     JOIN pg_roles o     ON o.oid = c.relowner
-    WHERE c.relkind IN ('r', 'v', 'm', 'S', 'f')
+    WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
       AND ($1 = '' OR n.nspname = $1)
       AND (
         $1 <> ''

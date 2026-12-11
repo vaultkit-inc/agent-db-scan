@@ -185,7 +185,7 @@ func buildSummary(rep *domain.Report) summary {
 		}
 
 		switch access.Object.Kind {
-		case domain.KindTable:
+		case domain.KindTable, domain.KindPartitionedTable:
 			s.tables++
 
 		case domain.KindView, domain.KindMaterializedView:

@@ -10,6 +10,7 @@ type ObjectKind string
 
 const (
 	KindTable            ObjectKind = "table"
+	KindPartitionedTable ObjectKind = "partitioned_table"
 	KindView             ObjectKind = "view"
 	KindMaterializedView ObjectKind = "materialized_view"
 	KindSequence         ObjectKind = "sequence"

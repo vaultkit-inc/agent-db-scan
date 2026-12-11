@@ -40,6 +40,7 @@ func NewResolver() *Resolver {
 // regardless of any explicit ACL entry.
 var ownerPrivileges = map[domain.ObjectKind][]string{
 	domain.KindTable:            {"SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"},
+	domain.KindPartitionedTable: {"SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"},
 	domain.KindView:             {"SELECT", "INSERT", "UPDATE", "DELETE"},
 	domain.KindMaterializedView: {"SELECT"},
 	domain.KindSequence:         {"SELECT", "UPDATE", "USAGE"},
@@ -444,7 +445,7 @@ func accessLevelFor(
 	hasWrite, hasRead := false, false
 	for _, p := range privileges {
 		switch kind {
-		case domain.KindTable, domain.KindView, domain.KindMaterializedView, domain.KindForeignTable:
+		case domain.KindTable, domain.KindPartitionedTable, domain.KindView, domain.KindMaterializedView, domain.KindForeignTable:
 			switch p {
 			case "TRUNCATE", "REFERENCES", "TRIGGER":
 				return domain.AccessAdmin

@@ -201,3 +201,12 @@ GRANT app_admin TO agent_noset WITH INHERIT FALSE, SET FALSE;
 -- option can SET ROLE to the superuser and act as it.
 CREATE ROLE agent_su_set LOGIN PASSWORD 'agent_su_set' NOINHERIT;
 GRANT agent_db_scan TO agent_su_set;
+
+-- Partitioned tables ---------------------------------------------------------
+
+-- Grants on the partitioned parent (relkind 'p') are what queries through
+-- the parent check, so the parent must be scanned, not only its partitions.
+CREATE TABLE edge.parted (id int) PARTITION BY RANGE (id);
+CREATE TABLE edge.parted_1 PARTITION OF edge.parted FOR VALUES FROM (0) TO (100);
+GRANT SELECT ON edge.parted TO app_reader;
+ALTER TABLE edge.parted ENABLE ROW LEVEL SECURITY;

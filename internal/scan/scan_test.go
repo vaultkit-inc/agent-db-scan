@@ -426,3 +426,16 @@ func TestScan_SuperuserOwnership(t *testing.T) {
 		assert.NotEqual(t, "ownership", s.Kind, "app.secrets is owned by app_admin, not the superuser")
 	}
 }
+
+func TestScan_PartitionedTables(t *testing.T) {
+	dsn := roleDSN(t, "AGENT_DB_SCAN_TEST_AGENT_RO_DSN", "agent_ro")
+	rep, err := scan.Scan(context.Background(), dsn, scan.Options{SchemaFilter: "edge"})
+	require.NoError(t, err)
+
+	parted, ok := findAccess(rep.Access, "edge", "parted")
+	require.True(t, ok, "a grant on a partitioned table must be reported")
+	assert.Equal(t, domain.KindPartitionedTable, parted.Object.Kind)
+	assert.Equal(t, domain.AccessRead, parted.Level)
+	require.NotNil(t, parted.RLS, "RLS on a partitioned table must be reported too")
+	assert.True(t, parted.RLS.Enabled)
+}
