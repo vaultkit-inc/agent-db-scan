@@ -118,6 +118,15 @@ type EffectiveAccess struct {
 	Privileges []string       // union of all privilege names this login effectively has on Object
 	Sources    []AccessSource // every contributor, preserved individually — do not collapse
 	RLS        *RLSInfo       // nil if the object has no row-level security; non-nil means RLS applies regardless of Level
+	NotUsable  string         `json:",omitempty"` // why the access can't be used as things stand, e.g. "no USAGE on schema hidden"; "" if it can
+}
+
+// Schema is a namespace, with its owner and ACL. Every object inside it is
+// only reachable by a role that has USAGE on the schema.
+type Schema struct {
+	Name  string
+	Owner string
+	ACL   []ACLEntry
 }
 
 // ForwardLookingAccess is a default privilege that will automatically
@@ -171,7 +180,8 @@ type SecurityDefinerFunction struct {
 // IndirectWritePath is a SecurityDefinerFunction the scanned login can
 // actually execute, plus how it got that ability.
 type IndirectWritePath struct {
-	Function SecurityDefinerFunction
-	Sources  []AccessSource // how the login gets EXECUTE: direct, inherited or PUBLIC
-	Level    AccessLevel    // how dangerous the classifier thinks this is
+	Function  SecurityDefinerFunction
+	Sources   []AccessSource // how the login gets EXECUTE: direct, inherited or PUBLIC
+	Level     AccessLevel    // how dangerous the classifier thinks this is
+	NotUsable string         `json:",omitempty"` // why the login can't call it as things stand, e.g. "no USAGE on schema hidden"
 }

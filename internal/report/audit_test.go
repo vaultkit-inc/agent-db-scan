@@ -37,3 +37,33 @@ func TestRenderTable_PredefinedRoles(t *testing.T) {
 
 	assert.Contains(t, renderPlain(t, rep, true), "(database-wide)  any role")
 }
+
+func TestRenderTable_NotUsable(t *testing.T) {
+	rep := &domain.Report{
+		Access: []domain.EffectiveAccess{
+			{Object: domain.DBObject{Schema: "app", Name: "a", Kind: domain.KindTable}, Level: domain.AccessRead,
+				Sources: []domain.AccessSource{{Role: "r", Kind: "inherited"}}},
+			{Object: domain.DBObject{Schema: "hidden", Name: "t", Kind: domain.KindTable}, Level: domain.AccessRead,
+				Sources: []domain.AccessSource{{Role: "r", Kind: "inherited"}}, NotUsable: "no USAGE on schema hidden"},
+		},
+		IndirectWritePaths: []domain.IndirectWritePath{{
+			Function: domain.SecurityDefinerFunction{
+				Object:           domain.DBObject{Schema: "hidden", Name: "f", Kind: domain.KindFunction, Owner: "o"},
+				Signature:        "hidden.f()",
+				PinnedSearchPath: true,
+			},
+			Level:     domain.AccessWrite,
+			Sources:   []domain.AccessSource{{Role: "PUBLIC", Kind: "public"}},
+			NotUsable: "no USAGE on schema hidden",
+		}},
+	}
+
+	out := renderPlain(t, rep, false)
+	assert.Contains(t, out, "VIA            NOTE")
+	assert.Contains(t, out, "r (inherited)  not usable: no USAGE on schema hidden")
+	assert.Contains(t, out, "Not usable       1 objects, 1 functions (no USAGE on their schema)")
+	assert.Contains(t, out, "PUBLIC (public)  not usable: no USAGE on schema hidden")
+
+	clean := &domain.Report{Access: rep.Access[:1]}
+	assert.NotContains(t, renderPlain(t, clean, false), "NOTE", "the NOTE column only appears when needed")
+}

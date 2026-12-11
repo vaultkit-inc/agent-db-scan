@@ -23,6 +23,7 @@ type Input struct {
 	DefaultACLs              []catalog.DefaultACLEntry
 	RLS                      []domain.RLSInfo
 	SecurityDefinerFunctions []domain.SecurityDefinerFunction
+	Schemas                  []domain.Schema // used to check USAGE; a schema missing here is assumed usable
 }
 
 // Resolver turns an Input into a slice of domain.EffectiveAccess.
@@ -66,6 +67,8 @@ func (r *Resolver) Resolve(ctx context.Context, in Input) ([]domain.EffectiveAcc
 	for _, role := range in.EffectiveRoles {
 		effectiveRoleSet[role] = true
 	}
+
+	usage := newSchemaUsage(in, effectiveRoleSet)
 
 	var results []domain.EffectiveAccess
 
@@ -134,6 +137,7 @@ func (r *Resolver) Resolve(ctx context.Context, in Input) ([]domain.EffectiveAcc
 			Privileges: privileges,
 			Sources:    sources,
 			RLS:        rls,
+			NotUsable:  usage.notUsable(obj.Schema),
 		})
 	}
 
@@ -219,6 +223,8 @@ func (r *Resolver) ResolveIndirectWritePaths(ctx context.Context, in Input) ([]d
 		effectiveRoleSet[role] = true
 	}
 
+	usage := newSchemaUsage(in, effectiveRoleSet)
+
 	var results []domain.IndirectWritePath
 
 	for _, fn := range in.SecurityDefinerFunctions {
@@ -252,9 +258,10 @@ func (r *Resolver) ResolveIndirectWritePaths(ctx context.Context, in Input) ([]d
 		}
 
 		results = append(results, domain.IndirectWritePath{
-			Function: fn,
-			Sources:  sources,
-			Level:    indirectWriteLevel(fn),
+			Function:  fn,
+			Sources:   sources,
+			Level:     indirectWriteLevel(fn),
+			NotUsable: usage.notUsable(fn.Object.Schema),
 		})
 	}
 

@@ -55,6 +55,7 @@ func Scan(ctx context.Context, dsn string, opts Options) (rep *domain.Report, er
 		defaultACLs []catalog.DefaultACLEntry
 		rlsInfo     []domain.RLSInfo
 		sdFunctions []domain.SecurityDefinerFunction
+		schemas     []domain.Schema
 	)
 
 	err = mgr.Query(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -82,6 +83,11 @@ func Scan(ctx context.Context, dsn string, opts Options) (rep *domain.Report, er
 
 		sdFunctions, qerr = catalog.NewFunctionReader(tx).
 			ListSecurityDefinerFunctions(ctx, opts.SchemaFilter, opts.IncludeSystemSchemas)
+		if qerr != nil {
+			return qerr
+		}
+
+		schemas, qerr = catalog.NewSchemaReader(tx).ListSchemas(ctx)
 		return qerr
 	})
 	if err != nil {
@@ -110,6 +116,7 @@ func Scan(ctx context.Context, dsn string, opts Options) (rep *domain.Report, er
 		DefaultACLs:              defaultACLs,
 		RLS:                      rlsInfo,
 		SecurityDefinerFunctions: sdFunctions,
+		Schemas:                  schemas,
 	}
 
 	resolver := privileges.NewResolver()

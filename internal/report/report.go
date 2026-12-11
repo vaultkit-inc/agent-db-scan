@@ -147,6 +147,9 @@ type summary struct {
 	isSuperuser    bool
 	futureAccess   int
 	indirectWrites int
+
+	notUsableObjects   int
+	notUsableFunctions int
 }
 
 // buildSummary derives the information shown in SUMMARY.
@@ -163,7 +166,17 @@ func buildSummary(rep *domain.Report) summary {
 		indirectWrites: len(rep.IndirectWritePaths),
 	}
 
+	for _, path := range rep.IndirectWritePaths {
+		if path.NotUsable != "" {
+			s.notUsableFunctions++
+		}
+	}
+
 	for _, access := range rep.Access {
+		if access.NotUsable != "" {
+			s.notUsableObjects++
+		}
+
 		switch access.Object.Kind {
 		case domain.KindTable:
 			s.tables++
@@ -305,6 +318,11 @@ func renderSummary(
 		fmt.Fprintf(tw, "  Predefined roles\t%s\n", strings.Join(names, ", "))
 	}
 
+	if s.notUsableObjects > 0 || s.notUsableFunctions > 0 {
+		fmt.Fprintf(tw, "  Not usable\t%d objects, %d functions (no USAGE on their schema)\n",
+			s.notUsableObjects, s.notUsableFunctions)
+	}
+
 	if s.owned > 0 {
 		fmt.Fprintf(
 			tw,
@@ -421,6 +439,19 @@ func renderCurrentAccess(
 		lastHeader = "PRIVILEGES\tSOURCES"
 	}
 
+	// NOTE only appears when some row needs it, so the common case keeps
+	// its four columns.
+	showNote := false
+	for _, access := range sorted {
+		if access.NotUsable != "" {
+			showNote = true
+			break
+		}
+	}
+	if showNote {
+		lastHeader += "\tNOTE"
+	}
+
 	fmt.Fprintf(
 		tw,
 		"  OBJECT\tKIND\t%s\t%s\n",
@@ -437,6 +468,9 @@ func renderCurrentAccess(
 		if verbose {
 			lastCols = formatPrivileges(access.Privileges) +
 				"\t" + formatSourcesFull(access.Sources)
+		}
+		if showNote {
+			lastCols += "\t" + notUsableNote(access.NotUsable)
 		}
 
 		fmt.Fprintf(
@@ -544,7 +578,7 @@ func renderIndirectWritePaths(
 			path.Function.Object.Owner,
 			colorLevel(fmt.Sprintf("%*s", levelWidth, path.Level), path.Level, useColor),
 			via,
-			functionNote(path.Function),
+			functionNote(path),
 		)
 	}
 
@@ -568,9 +602,21 @@ func functionName(fn domain.SecurityDefinerFunction) string {
 	return prefix + fn.Signature
 }
 
+// notUsableNote renders a NotUsable reason for the NOTE column.
+func notUsableNote(reason string) string {
+	if reason == "" {
+		return ""
+	}
+	return "not usable: " + reason
+}
+
 // functionNote adds short facts worth a reviewer's attention.
-func functionNote(fn domain.SecurityDefinerFunction) string {
+func functionNote(path domain.IndirectWritePath) string {
+	fn := path.Function
 	var notes []string
+	if path.NotUsable != "" {
+		notes = append(notes, notUsableNote(path.NotUsable))
+	}
 	if fn.IsProcedure {
 		notes = append(notes, "procedure")
 	}

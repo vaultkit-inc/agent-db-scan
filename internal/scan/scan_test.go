@@ -272,3 +272,38 @@ func TestScan_ReadOnlyNameWithIndirectWrites(t *testing.T) {
 	}
 	assert.True(t, found, "agent_ro's name implies read-only but it can write through purge_widgets; got %v", rep.Warnings)
 }
+
+func TestScan_SchemaUsage(t *testing.T) {
+	t.Run("grants in a schema without USAGE are reported but marked not usable", func(t *testing.T) {
+		dsn := roleDSN(t, "AGENT_DB_SCAN_TEST_AGENT_RO_DSN", "agent_ro")
+		rep, err := scan.Scan(context.Background(), dsn, scan.Options{})
+		require.NoError(t, err)
+
+		hidden, ok := findAccess(rep.Access, "hidden", "t")
+		require.True(t, ok, "access without schema USAGE must not be dropped")
+		assert.Equal(t, domain.AccessRead, hidden.Level)
+		assert.Equal(t, "no USAGE on schema hidden", hidden.NotUsable)
+
+		widgets, ok := findAccess(rep.Access, "app", "widgets")
+		require.True(t, ok)
+		assert.Empty(t, widgets.NotUsable, "agent_ro has USAGE on app")
+
+		definer, ok := findIndirect(rep.IndirectWritePaths, "hidden", "definer")
+		require.True(t, ok)
+		assert.Equal(t, "no USAGE on schema hidden", definer.NotUsable)
+
+		purge, ok := findIndirect(rep.IndirectWritePaths, "app", "purge_widgets")
+		require.True(t, ok)
+		assert.Empty(t, purge.NotUsable)
+	})
+
+	t.Run("pg_read_all_data includes USAGE on every schema", func(t *testing.T) {
+		dsn := roleDSN(t, "AGENT_DB_SCAN_TEST_AGENT_ALLDATA_DSN", "agent_alldata")
+		rep, err := scan.Scan(context.Background(), dsn, scan.Options{SchemaFilter: "hidden"})
+		require.NoError(t, err)
+
+		hidden, ok := findAccess(rep.Access, "hidden", "t")
+		require.True(t, ok)
+		assert.Empty(t, hidden.NotUsable)
+	})
+}

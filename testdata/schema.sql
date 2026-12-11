@@ -162,3 +162,19 @@ GRANT EXECUTE ON FUNCTION edge.quoted_definer() TO "Weird Role";
 
 ALTER DEFAULT PRIVILEGES FOR ROLE app_admin IN SCHEMA edge
     GRANT INSERT ON TABLES TO "Weird Role";
+
+-- Schema USAGE -------------------------------------------------------------
+
+-- Nobody but the owner has USAGE on `hidden`, so the SELECT granted on
+-- hidden.t and the PUBLIC EXECUTE on hidden.definer() can't actually be
+-- used. pg_read_all_data includes USAGE on every schema, so agent_alldata
+-- can use them.
+CREATE SCHEMA hidden;
+REVOKE ALL ON SCHEMA hidden FROM PUBLIC;
+
+CREATE TABLE hidden.t (id int);
+GRANT SELECT ON hidden.t TO app_reader;
+
+CREATE FUNCTION hidden.definer() RETURNS void
+LANGUAGE sql SECURITY DEFINER
+AS $$ SELECT 1 $$;
