@@ -105,6 +105,19 @@ func Scan(ctx context.Context, dsn string, opts Options) (rep *domain.Report, er
 		return nil, err
 	}
 
+	// A SECURITY DEFINER function runs as its owner; rate it as
+	// superuser-owned if the owner belongs to a superuser role at all.
+	for i := range sdFunctions {
+		fn := &sdFunctions[i]
+		if fn.OwnerSuperuser {
+			continue
+		}
+		if via, ok := graph.SuperuserAncestor(fn.Object.Owner); ok {
+			fn.OwnerSuperuser = true
+			fn.OwnerSuperuserVia = via
+		}
+	}
+
 	superuserVia, isSuperuser := graph.SuperuserVia(login)
 	if superuserVia == login {
 		superuserVia = ""

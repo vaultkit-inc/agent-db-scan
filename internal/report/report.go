@@ -635,6 +635,9 @@ func functionNote(path domain.IndirectWritePath) string {
 	if fn.IsProcedure {
 		notes = append(notes, "procedure")
 	}
+	if fn.OwnerSuperuserVia != "" {
+		notes = append(notes, "owner is a member of superuser "+fn.OwnerSuperuserVia)
+	}
 	if !fn.PinnedSearchPath {
 		notes = append(notes, "search_path not pinned")
 	}

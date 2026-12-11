@@ -210,3 +210,15 @@ CREATE TABLE edge.parted (id int) PARTITION BY RANGE (id);
 CREATE TABLE edge.parted_1 PARTITION OF edge.parted FOR VALUES FROM (0) TO (100);
 GRANT SELECT ON edge.parted TO app_reader;
 ALTER TABLE edge.parted ENABLE ROW LEVEL SECURITY;
+
+-- SECURITY DEFINER owned by a member of a superuser -------------------------
+
+-- su_proxy isn't a superuser itself but is a member of one, so a function it
+-- owns is rated like a superuser-owned one.
+CREATE ROLE su_proxy NOLOGIN;
+GRANT agent_db_scan TO su_proxy;
+CREATE FUNCTION edge.proxy_definer() RETURNS void
+LANGUAGE sql SECURITY DEFINER
+SET search_path = edge, pg_temp
+AS $$ SELECT 1 $$;
+ALTER FUNCTION edge.proxy_definer() OWNER TO su_proxy;

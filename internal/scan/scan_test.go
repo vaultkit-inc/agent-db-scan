@@ -439,3 +439,16 @@ func TestScan_PartitionedTables(t *testing.T) {
 	require.NotNil(t, parted.RLS, "RLS on a partitioned table must be reported too")
 	assert.True(t, parted.RLS.Enabled)
 }
+
+func TestScan_DefinerOwnedBySuperuserMember(t *testing.T) {
+	dsn := roleDSN(t, "AGENT_DB_SCAN_TEST_AGENT_RO_DSN", "agent_ro")
+	rep, err := scan.Scan(context.Background(), dsn, scan.Options{SchemaFilter: "edge"})
+	require.NoError(t, err)
+
+	proxy, ok := findIndirect(rep.IndirectWritePaths, "edge", "proxy_definer")
+	require.True(t, ok)
+	assert.Equal(t, domain.AccessSuperuserEquivalent, proxy.Level,
+		"su_proxy is a member of a superuser role, so its function is rated as superuser-owned")
+	assert.True(t, proxy.Function.OwnerSuperuser)
+	assert.Equal(t, "agent_db_scan", proxy.Function.OwnerSuperuserVia)
+}

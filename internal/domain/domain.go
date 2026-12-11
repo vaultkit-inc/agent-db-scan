@@ -187,11 +187,12 @@ type PredefinedRole struct {
 // can execute one owned by a more privileged role, that's a potential
 // indirect write path, even when the login has no table write privileges.
 type SecurityDefinerFunction struct {
-	Object           DBObject // Kind is KindFunction; Owner and ACL come from pg_proc
-	Signature        string   // e.g. "public.reset_counter()"; functions can share a name, so we need the arguments too
-	IsProcedure      bool     // true for procedures (called with CALL), false for functions
-	OwnerSuperuser   bool     // the owner is a superuser, the worst case
-	PinnedSearchPath bool     // the function sets its own search_path, which protects it from hijacking
+	Object            DBObject // Kind is KindFunction; Owner and ACL come from pg_proc
+	Signature         string   // e.g. "public.reset_counter()"; functions can share a name, so we need the arguments too
+	IsProcedure       bool     // true for procedures (called with CALL), false for functions
+	OwnerSuperuser    bool     // the owner is a superuser or a member of one, the worst case
+	OwnerSuperuserVia string   `json:",omitempty"` // the superuser role the owner is a member of; "" if the owner itself is one
+	PinnedSearchPath  bool     // the function sets its own search_path, which protects it from hijacking
 }
 
 // IndirectWritePath is a SecurityDefinerFunction the scanned login can

@@ -128,3 +128,23 @@ func TestGraph_SuperuserVia(t *testing.T) {
 	_, ok = g.SuperuserVia("plain")
 	assert.False(t, ok)
 }
+
+func TestGraph_SuperuserAncestor(t *testing.T) {
+	g := roles.BuildGraph([]domain.Role{
+		{Name: "root", Superuser: true},
+		{Name: "inheritor", MemberOf: []domain.Membership{{Role: "mid", Inherit: true}}},
+		{Name: "mid", MemberOf: []domain.Membership{{Role: "root"}}}, // neither INHERIT nor SET
+		{Name: "plain"},
+	})
+
+	via, ok := g.SuperuserAncestor("inheritor")
+	assert.True(t, ok, "any membership path to a superuser counts")
+	assert.Equal(t, "root", via)
+
+	_, ok = g.SuperuserAncestor("plain")
+	assert.False(t, ok)
+
+	via, ok = g.SuperuserAncestor("root")
+	assert.True(t, ok)
+	assert.Equal(t, "root", via)
+}

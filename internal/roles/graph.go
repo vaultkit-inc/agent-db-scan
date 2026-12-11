@@ -83,6 +83,22 @@ func (g *Graph) SuperuserVia(role string) (string, bool) {
 	return "", false
 }
 
+// SuperuserAncestor reports whether role is a superuser or a member of one
+// through any chain of memberships, whatever their INHERIT and SET options,
+// and which superuser that is. This is the broad, conservative test used to
+// rate SECURITY DEFINER functions by their owner.
+func (g *Graph) SuperuserAncestor(role string) (string, bool) {
+	if _, ok := g.byName[role]; !ok {
+		return "", false
+	}
+	for _, r := range g.walk(role, func(domain.Membership) bool { return true }) {
+		if g.byName[r].Superuser {
+			return r, true
+		}
+	}
+	return "", false
+}
+
 // setTargets returns every role other than start that start can SET ROLE
 // to: reachable through a chain of memberships that all have the SET
 // option.
