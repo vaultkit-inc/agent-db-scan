@@ -144,7 +144,6 @@ type summary struct {
 	canRead        bool
 	canWrite       bool
 	hasAdmin       bool
-	isSuperuser    bool
 	futureAccess   int
 	indirectWrites int
 
@@ -164,6 +163,14 @@ func buildSummary(rep *domain.Report) summary {
 		objects:        len(rep.Access),
 		futureAccess:   len(rep.FutureAccess),
 		indirectWrites: len(rep.IndirectWritePaths),
+	}
+
+	// Superuser comes from the report, not from per-object levels, so a
+	// superuser scan with nothing in scope still says so.
+	if rep.Superuser {
+		s.hasAdmin = true
+		s.canRead = true
+		s.canWrite = true
 	}
 
 	for _, path := range rep.IndirectWritePaths {
@@ -211,7 +218,6 @@ func buildSummary(rep *domain.Report) summary {
 
 		case domain.AccessSuperuserEquivalent:
 			s.hasAdmin = true
-			s.isSuperuser = true
 			s.canRead = true
 			s.canWrite = true
 		}
@@ -302,11 +308,16 @@ func renderSummary(
 		yesNo(s.hasAdmin, useColor),
 	)
 
-	if s.isSuperuser {
+	if rep.Superuser {
+		via := ""
+		if rep.SuperuserVia != "" {
+			via = ", via SET ROLE " + rep.SuperuserVia
+		}
 		fmt.Fprintf(
 			tw,
-			"  Superuser\t%s\n",
+			"  Superuser\t%s%s\n",
 			yesNo(true, useColor),
+			via,
 		)
 	}
 

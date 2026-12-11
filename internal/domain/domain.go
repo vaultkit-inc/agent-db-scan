@@ -163,6 +163,8 @@ type ForwardLookingAccess struct {
 type Report struct {
 	Login              string
 	ScannedAt          time.Time
+	Superuser          bool   // the login is a superuser, or can SET ROLE to one
+	SuperuserVia       string `json:",omitempty"` // the superuser role it can SET ROLE to; "" if the login itself is one
 	Access             []EffectiveAccess
 	FutureAccess       []ForwardLookingAccess
 	IndirectWritePaths []IndirectWritePath

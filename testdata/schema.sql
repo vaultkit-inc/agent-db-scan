@@ -194,3 +194,10 @@ GRANT app_reader TO agent_noinh_true WITH INHERIT TRUE;
 -- Neither inherited nor reachable with SET ROLE: grants nothing usable.
 CREATE ROLE agent_noset LOGIN PASSWORD 'agent_noset';
 GRANT app_admin TO agent_noset WITH INHERIT FALSE, SET FALSE;
+
+-- Superuser through SET ROLE ------------------------------------------------
+
+-- Superuser is an attribute, never inherited, but a member with the SET
+-- option can SET ROLE to the superuser and act as it.
+CREATE ROLE agent_su_set LOGIN PASSWORD 'agent_su_set' NOINHERIT;
+GRANT agent_db_scan TO agent_su_set;

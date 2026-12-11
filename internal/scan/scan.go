@@ -105,17 +105,15 @@ func Scan(ctx context.Context, dsn string, opts Options) (rep *domain.Report, er
 		return nil, err
 	}
 
-	isSuperuser := false
-	for _, r := range allRoles {
-		if r.Name == login {
-			isSuperuser = r.Superuser
-			break
-		}
+	superuserVia, isSuperuser := graph.SuperuserVia(login)
+	if superuserVia == login {
+		superuserVia = ""
 	}
 
 	input := privileges.Input{
 		Login:                    login,
 		IsSuperuser:              isSuperuser,
+		SuperuserVia:             superuserVia,
 		EffectiveRoles:           effectiveRoles,
 		SetRoles:                 setRoles,
 		Objects:                  objects,
@@ -153,6 +151,8 @@ func Scan(ctx context.Context, dsn string, opts Options) (rep *domain.Report, er
 	return &domain.Report{
 		Login:              login,
 		ScannedAt:          scannedAt,
+		Superuser:          isSuperuser,
+		SuperuserVia:       superuserVia,
 		Access:             access,
 		FutureAccess:       futureAccess,
 		IndirectWritePaths: indirectWritePaths,

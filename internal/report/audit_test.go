@@ -82,3 +82,12 @@ func TestRenderTable_SetRole(t *testing.T) {
 	assert.Contains(t, out, "app_admin (SET ROLE)")
 	assert.Contains(t, out, "SET ROLE       app_admin (access below marked SET ROLE needs it first)")
 }
+
+func TestRenderTable_SuperuserWithNoObjects(t *testing.T) {
+	out := renderPlain(t, &domain.Report{Login: "postgres", Superuser: true}, false)
+	assert.Contains(t, out, "Admin access   yes")
+	assert.Contains(t, out, "Superuser      yes")
+
+	via := renderPlain(t, &domain.Report{Login: "ops", Superuser: true, SuperuserVia: "postgres"}, false)
+	assert.Contains(t, via, "Superuser      yes, via SET ROLE postgres")
+}

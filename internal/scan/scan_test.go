@@ -378,3 +378,28 @@ func TestScan_SchemaFilterAppliesToFutureAccess(t *testing.T) {
 	}
 	assert.True(t, databaseWide, "database-wide rules still apply to new objects in edge")
 }
+
+func TestScan_SuperuserFlag(t *testing.T) {
+	t.Run("a superuser with nothing in scope is still reported as one", func(t *testing.T) {
+		rep, err := scan.Scan(context.Background(), testDSN(t), scan.Options{SchemaFilter: "no_such_schema"})
+		require.NoError(t, err)
+		assert.Empty(t, rep.Access)
+		assert.True(t, rep.Superuser)
+		assert.Empty(t, rep.SuperuserVia, "the login itself is the superuser")
+	})
+
+	t.Run("a login that can SET ROLE to a superuser is reported as one", func(t *testing.T) {
+		dsn := roleDSN(t, "AGENT_DB_SCAN_TEST_AGENT_SU_SET_DSN", "agent_su_set")
+		rep, err := scan.Scan(context.Background(), dsn, scan.Options{SchemaFilter: "app"})
+		require.NoError(t, err)
+		assert.True(t, rep.Superuser)
+		assert.Equal(t, "agent_db_scan", rep.SuperuserVia)
+
+		widgets, ok := findAccess(rep.Access, "app", "widgets")
+		require.True(t, ok)
+		assert.Equal(t, domain.AccessSuperuserEquivalent, widgets.Level)
+		src, ok := findSourceByRole(widgets.Sources, "agent_db_scan")
+		require.True(t, ok)
+		assert.Equal(t, "set_role", src.Kind)
+	})
+}

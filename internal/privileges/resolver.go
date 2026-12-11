@@ -17,7 +17,8 @@ import (
 // already-read data rather than an Executor — the resolver does no I/O.
 type Input struct {
 	Login                    string
-	IsSuperuser              bool     // true if Login (or any role it inherits) is a Postgres superuser
+	IsSuperuser              bool     // Login is a superuser, or can SET ROLE to one (superuser is never inherited)
+	SuperuserVia             string   // the superuser role Login can SET ROLE to; "" if Login itself is one
 	EffectiveRoles           []string // from roles.Graph.Resolve(Login); includes Login itself
 	SetRoles                 []string // from roles.Graph.SetRoles(Login): reachable only with SET ROLE
 	Objects                  []domain.DBObject
@@ -300,16 +301,19 @@ func containsPrivilege(privs []string, p string) bool {
 // check Postgres has, so computing a "real" per-privilege breakdown would
 // misrepresent restrictions that don't actually apply.
 func (r *Resolver) resolveSuperuser(in Input) []domain.EffectiveAccess {
+	source := domain.AccessSource{Role: in.Login, Kind: "superuser"}
+	if in.SuperuserVia != "" {
+		source = domain.AccessSource{Role: in.SuperuserVia, Kind: "set_role"}
+	}
+
 	results := make([]domain.EffectiveAccess, 0, len(in.Objects))
 	for _, obj := range in.Objects {
 		results = append(results, domain.EffectiveAccess{
 			Object:     obj,
 			Level:      domain.AccessSuperuserEquivalent,
 			Privileges: []string{"ALL"},
-			Sources: []domain.AccessSource{
-				{Role: in.Login, Kind: "superuser"},
-			},
-			RLS: nil, // RLS doesn't apply to a superuser
+			Sources:    []domain.AccessSource{source},
+			RLS:        nil, // RLS doesn't apply to a superuser
 		})
 	}
 	return results
