@@ -11,9 +11,19 @@ type schemaUsage struct {
 	login   string
 	roles   map[string]bool
 	allData bool // pg_read_all_data / pg_write_all_data include USAGE on every schema
+	rs      roleSets
 }
 
-func newSchemaUsage(in Input, effectiveRoles map[string]bool) schemaUsage {
+// USAGE reachable only with SET ROLE counts: the conservative choice, since
+// it can only make less access look blocked.
+func newSchemaUsage(in Input, rs roleSets) schemaUsage {
+	effectiveRoles := make(map[string]bool, len(rs.inherited)+len(rs.set))
+	for r := range rs.inherited {
+		effectiveRoles[r] = true
+	}
+	for r := range rs.set {
+		effectiveRoles[r] = true
+	}
 	byName := make(map[string]domain.Schema, len(in.Schemas))
 	for _, s := range in.Schemas {
 		byName[s.Name] = s
@@ -23,6 +33,7 @@ func newSchemaUsage(in Input, effectiveRoles map[string]bool) schemaUsage {
 		login:   in.Login,
 		roles:   effectiveRoles,
 		allData: effectiveRoles[roleReadAllData] || effectiveRoles[roleWriteAllData],
+		rs:      rs,
 	}
 }
 
@@ -42,7 +53,7 @@ func (u schemaUsage) notUsable(schema string) string {
 		if !containsPrivilege(entry.Privileges, "USAGE") {
 			continue
 		}
-		if _, matched := classifyGrantee(entry.Grantee, u.login, u.roles); matched {
+		if _, matched := u.rs.classify(entry.Grantee); matched {
 			return ""
 		}
 	}

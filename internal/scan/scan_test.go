@@ -129,12 +129,18 @@ func TestScan(t *testing.T) {
 
 		assert.Equal(t, "app_noinherit", rep.Login)
 
-		if secrets, ok := findAccess(rep.Access, "app", "secrets"); ok {
-			for _, s := range secrets.Sources {
-				assert.NotEqual(t, "ownership", s.Kind, "NOINHERIT must block app_admin's owner rights")
-			}
-			assert.NotEqual(t, domain.AccessAdmin, secrets.Level)
+		// NOINHERIT blocks automatic owner rights, but the login can still
+		// SET ROLE app_admin, so the ownership is reported as a SET ROLE
+		// source rather than dropped.
+		secrets, ok := findAccess(rep.Access, "app", "secrets")
+		require.True(t, ok)
+		for _, s := range secrets.Sources {
+			assert.NotEqual(t, "ownership", s.Kind, "NOINHERIT must block app_admin's automatic owner rights")
 		}
+		src, ok := findSourceByRole(secrets.Sources, "app_admin")
+		require.True(t, ok, "ownership reachable with SET ROLE app_admin must be reported")
+		assert.Equal(t, "set_role", src.Kind)
+		assert.Equal(t, []string{"app_admin"}, rep.SetRoles)
 	})
 
 	t.Run("a login with no table writes still reports indirect write paths", func(t *testing.T) {
@@ -306,4 +312,53 @@ func TestScan_SchemaUsage(t *testing.T) {
 		require.True(t, ok)
 		assert.Empty(t, hidden.NotUsable)
 	})
+}
+
+func TestScan_PerGrantInheritAndSet(t *testing.T) {
+	t.Run("a grant WITH INHERIT FALSE is reachable only with SET ROLE", func(t *testing.T) {
+		dsn := roleDSN(t, "AGENT_DB_SCAN_TEST_AGENT_INH_FALSE_DSN", "agent_inh_false")
+		rep, err := scan.Scan(context.Background(), dsn, scan.Options{SchemaFilter: "app"})
+		require.NoError(t, err)
+
+		widgets, ok := findAccess(rep.Access, "app", "widgets")
+		require.True(t, ok)
+		for _, s := range widgets.Sources {
+			assert.NotEqual(t, "inherited", s.Kind, "INHERIT FALSE must stop %s being inherited", s.Role)
+		}
+		writer, ok := findSourceByRole(widgets.Sources, "app_writer")
+		require.True(t, ok)
+		assert.Equal(t, "set_role", writer.Kind)
+		assert.ElementsMatch(t, []string{"app_writer", "app_reader"}, rep.SetRoles)
+	})
+
+	t.Run("a grant WITH INHERIT TRUE to a NOINHERIT role is inherited", func(t *testing.T) {
+		dsn := roleDSN(t, "AGENT_DB_SCAN_TEST_AGENT_NOINH_TRUE_DSN", "agent_noinh_true")
+		rep, err := scan.Scan(context.Background(), dsn, scan.Options{SchemaFilter: "app"})
+		require.NoError(t, err)
+
+		widgets, ok := findAccess(rep.Access, "app", "widgets")
+		require.True(t, ok)
+		reader, ok := findSourceByRole(widgets.Sources, "app_reader")
+		require.True(t, ok, "app_reader's SELECT must be inherited")
+		assert.Equal(t, "inherited", reader.Kind)
+	})
+
+	t.Run("a grant with neither INHERIT nor SET gives nothing", func(t *testing.T) {
+		dsn := roleDSN(t, "AGENT_DB_SCAN_TEST_AGENT_NOSET_DSN", "agent_noset")
+		rep, err := scan.Scan(context.Background(), dsn, scan.Options{SchemaFilter: "app"})
+		require.NoError(t, err)
+
+		_, ok := findAccess(rep.Access, "app", "secrets")
+		assert.False(t, ok, "app_admin's ownership is neither inherited nor reachable with SET ROLE")
+		assert.Empty(t, rep.SetRoles)
+	})
+}
+
+func TestScan_SetRoleToFunctionOwner(t *testing.T) {
+	dsn := roleDSN(t, "AGENT_DB_SCAN_TEST_APP_NOINHERIT_DSN", "app_noinherit")
+	rep, err := scan.Scan(context.Background(), dsn, scan.Options{SchemaFilter: "app"})
+	require.NoError(t, err)
+
+	_, ok := findIndirect(rep.IndirectWritePaths, "app", "rotate_secret")
+	assert.False(t, ok, "SET ROLE app_admin already gives app_admin's rights; its own function adds nothing")
 }

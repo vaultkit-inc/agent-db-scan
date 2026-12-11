@@ -67,3 +67,18 @@ func TestRenderTable_NotUsable(t *testing.T) {
 	clean := &domain.Report{Access: rep.Access[:1]}
 	assert.NotContains(t, renderPlain(t, clean, false), "NOTE", "the NOTE column only appears when needed")
 }
+
+func TestRenderTable_SetRole(t *testing.T) {
+	rep := &domain.Report{
+		SetRoles: []string{"app_admin"},
+		Access: []domain.EffectiveAccess{{
+			Object:  domain.DBObject{Schema: "app", Name: "secrets", Kind: domain.KindTable},
+			Level:   domain.AccessAdmin,
+			Sources: []domain.AccessSource{{Role: "app_admin", Kind: "set_role"}},
+		}},
+	}
+
+	out := renderPlain(t, rep, false)
+	assert.Contains(t, out, "app_admin (SET ROLE)")
+	assert.Contains(t, out, "SET ROLE       app_admin (access below marked SET ROLE needs it first)")
+}

@@ -178,3 +178,19 @@ GRANT SELECT ON hidden.t TO app_reader;
 CREATE FUNCTION hidden.definer() RETURNS void
 LANGUAGE sql SECURITY DEFINER
 AS $$ SELECT 1 $$;
+
+-- Postgres 16 per-grant INHERIT and SET options -----------------------------
+
+-- An INHERIT role whose grant says INHERIT FALSE: app_writer's access is
+-- only reachable with SET ROLE.
+CREATE ROLE agent_inh_false LOGIN PASSWORD 'agent_inh_false' INHERIT;
+GRANT app_writer TO agent_inh_false WITH INHERIT FALSE;
+
+-- A NOINHERIT role whose grant says INHERIT TRUE: app_reader's access is
+-- inherited anyway.
+CREATE ROLE agent_noinh_true LOGIN PASSWORD 'agent_noinh_true' NOINHERIT;
+GRANT app_reader TO agent_noinh_true WITH INHERIT TRUE;
+
+-- Neither inherited nor reachable with SET ROLE: grants nothing usable.
+CREATE ROLE agent_noset LOGIN PASSWORD 'agent_noset';
+GRANT app_admin TO agent_noset WITH INHERIT FALSE, SET FALSE;

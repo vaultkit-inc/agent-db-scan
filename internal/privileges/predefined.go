@@ -73,15 +73,15 @@ func isPredefinedRole(name string) bool {
 	return strings.HasPrefix(name, "pg_")
 }
 
-// ResolvePredefinedRoles lists the predefined roles the login holds through
-// its effective (inherited) roles. A superuser is skipped: it already has
-// everything these roles give.
+// ResolvePredefinedRoles lists the predefined roles the login holds,
+// inherited or reachable with SET ROLE. A superuser is skipped: it already
+// has everything these roles give.
 func (r *Resolver) ResolvePredefinedRoles(in Input) []domain.PredefinedRole {
 	if in.IsSuperuser {
 		return nil
 	}
 	var result []domain.PredefinedRole
-	for _, role := range in.EffectiveRoles {
+	for _, role := range append(append([]string{}, in.EffectiveRoles...), in.SetRoles...) {
 		if !isPredefinedRole(role) {
 			continue
 		}
@@ -108,13 +108,13 @@ func PredefinedRoleWarnings(login string, roles []domain.PredefinedRole) []strin
 	return warnings
 }
 
-// predefinedSources returns one "predefined" source per data-access role in
-// roles that applies to an object of kind.
-func predefinedSources(roles []string, kind domain.ObjectKind) []domain.AccessSource {
+// predefinedSources returns one source of sourceKind per data-access role
+// in roles that applies to an object of kind.
+func predefinedSources(roles []string, kind domain.ObjectKind, sourceKind string) []domain.AccessSource {
 	var sources []domain.AccessSource
 	for _, role := range roles {
 		if privs := predefinedObjectPrivileges(role, kind); len(privs) > 0 {
-			sources = append(sources, domain.AccessSource{Role: role, Privileges: privs, Kind: "predefined"})
+			sources = append(sources, domain.AccessSource{Role: role, Privileges: privs, Kind: sourceKind})
 		}
 	}
 	return sources
@@ -123,10 +123,10 @@ func predefinedSources(roles []string, kind domain.ObjectKind) []domain.AccessSo
 // predefinedFutureAccess returns forward-looking access from data-access
 // predefined roles: they cover tables and sequences created later, by any
 // role, in any schema.
-func predefinedFutureAccess(roles []string) []domain.ForwardLookingAccess {
+func predefinedFutureAccess(rs roleSets) []domain.ForwardLookingAccess {
 	var results []domain.ForwardLookingAccess
 	for _, kind := range []domain.ObjectKind{domain.KindTable, domain.KindSequence} {
-		sources := predefinedSources(roles, kind)
+		sources := rs.predefinedSources(kind)
 		if len(sources) == 0 {
 			continue
 		}

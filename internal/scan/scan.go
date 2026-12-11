@@ -100,6 +100,11 @@ func Scan(ctx context.Context, dsn string, opts Options) (rep *domain.Report, er
 		return nil, err
 	}
 
+	setRoles, err := graph.SetRoles(login)
+	if err != nil {
+		return nil, err
+	}
+
 	isSuperuser := false
 	for _, r := range allRoles {
 		if r.Name == login {
@@ -112,6 +117,7 @@ func Scan(ctx context.Context, dsn string, opts Options) (rep *domain.Report, er
 		Login:                    login,
 		IsSuperuser:              isSuperuser,
 		EffectiveRoles:           effectiveRoles,
+		SetRoles:                 setRoles,
 		Objects:                  objects,
 		DefaultACLs:              defaultACLs,
 		RLS:                      rlsInfo,
@@ -151,6 +157,7 @@ func Scan(ctx context.Context, dsn string, opts Options) (rep *domain.Report, er
 		FutureAccess:       futureAccess,
 		IndirectWritePaths: indirectWritePaths,
 		PredefinedRoles:    predefinedRoles,
+		SetRoles:           setRoles,
 		Warnings:           warnings,
 	}, nil
 }

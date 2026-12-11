@@ -52,13 +52,26 @@ type ACLEntry struct {
 }
 
 // Role represents one row of pg_roles plus its direct pg_auth_members edges.
+// Inherit is rolinherit; on Postgres 16+ it only sets the default for new
+// grants, and each Membership's own Inherit is what counts.
 type Role struct {
 	Name      string
 	Inherit   bool // rolinherit
 	Superuser bool // rolsuper
 	CanLogin  bool // rolcanlogin
 	BypassRLS bool // rolbypassrls
-	MemberOf  []string
+	MemberOf  []Membership
+}
+
+// Membership is one direct pg_auth_members edge: the member belongs to Role.
+// Inherit says whether the member automatically uses Role's privileges; Set
+// says whether it can SET ROLE to Role. On Postgres 16+ both come from the
+// grant itself (inherit_option, set_option); before 16, Inherit is the
+// member's rolinherit and Set is always true.
+type Membership struct {
+	Role    string
+	Inherit bool
+	Set     bool
 }
 
 // DBObject is a scanned catalog object (table, view, sequence, function, ...).
@@ -78,7 +91,7 @@ type DBObject struct {
 type AccessSource struct {
 	Role       string   // role name this source came through ("" for PUBLIC/ownership if not role-shaped)
 	Privileges []string // privileges this specific source contributes
-	Kind       string   // "direct", "inherited", "public", "ownership", "predefined", "superuser"
+	Kind       string   // "direct", "inherited", "public", "ownership", "predefined", "superuser", "set_role"
 	Inherited  bool     `json:",omitempty"` // Kind "ownership" only: Role owns the object and the login holds its rights through membership
 }
 
@@ -154,6 +167,7 @@ type Report struct {
 	FutureAccess       []ForwardLookingAccess
 	IndirectWritePaths []IndirectWritePath
 	PredefinedRoles    []PredefinedRole
+	SetRoles           []string // roles the login can only reach with SET ROLE; their access is reported as "set_role" sources
 	Warnings           []string
 }
 

@@ -310,6 +310,10 @@ func renderSummary(
 		)
 	}
 
+	if len(rep.SetRoles) > 0 {
+		fmt.Fprintf(tw, "  SET ROLE\t%s (access below marked SET ROLE needs it first)\n", strings.Join(rep.SetRoles, ", "))
+	}
+
 	if len(rep.PredefinedRoles) > 0 {
 		names := make([]string, 0, len(rep.PredefinedRoles))
 		for _, p := range rep.PredefinedRoles {
@@ -979,7 +983,7 @@ func joinSources(
 			fmt.Sprintf(
 				"%s (%s)",
 				role,
-				source.Kind,
+				sourceKindLabel(source.Kind),
 			),
 		)
 	}
@@ -995,6 +999,16 @@ func joinSources(
 	}
 
 	return strings.Join(parts, ", ")
+}
+
+// sourceKindLabel is how a source kind reads in the table output. A
+// set_role source is spelled as the SQL the login would have to run, so it
+// can't be mistaken for access the login already uses.
+func sourceKindLabel(kind string) string {
+	if kind == "set_role" {
+		return "SET ROLE"
+	}
+	return kind
 }
 
 // yesNo renders a boolean used in SUMMARY.
