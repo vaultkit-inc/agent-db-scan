@@ -86,11 +86,14 @@ func TestRoleReader_ListRoles(t *testing.T) {
 
 func TestRoleReader_MembershipOptions(t *testing.T) {
 	roles := listRoles(t)
+	pg16 := serverVersionNum(t) >= 160000
 
+	// The fixture gives these logins the same intent on every version: the
+	// 16+ grant options, or the nearest pre-16 equivalent, where Inherit is
+	// the member's rolinherit and SET is always allowed.
 	inhFalse, ok := findRole(roles, "agent_inh_false")
 	require.True(t, ok)
-	require.Len(t, inhFalse.MemberOf, 1)
-	require.Equal(t, domain.Membership{Role: "app_writer", Inherit: false, Set: true}, inhFalse.MemberOf[0])
+	require.Equal(t, []domain.Membership{{Role: "app_writer", Inherit: false, Set: true}}, inhFalse.MemberOf)
 
 	noinhTrue, ok := findRole(roles, "agent_noinh_true")
 	require.True(t, ok)
@@ -98,7 +101,28 @@ func TestRoleReader_MembershipOptions(t *testing.T) {
 
 	noset, ok := findRole(roles, "agent_noset")
 	require.True(t, ok)
-	require.Equal(t, []domain.Membership{{Role: "app_admin", Inherit: false, Set: false}}, noset.MemberOf)
+	if pg16 {
+		require.Equal(t, []domain.Membership{{Role: "app_admin", Inherit: false, Set: false}}, noset.MemberOf)
+	} else {
+		require.Equal(t, []domain.Membership{{Role: "app_admin", Inherit: false, Set: true}}, noset.MemberOf,
+			"before 16, SET ROLE is always allowed")
+	}
+}
+
+// serverVersionNum returns the fixture's server_version_num, so tests can
+// assert the semantics of the version they run against.
+func serverVersionNum(t *testing.T) int {
+	t.Helper()
+	m, err := conn.Open(context.Background(), testDSN(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = m.Close(context.Background()) })
+
+	var version int
+	err = m.Query(context.Background(), func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").Scan(&version)
+	})
+	require.NoError(t, err)
+	return version
 }
 
 func memberNames(r domain.Role) []string {

@@ -35,9 +35,11 @@ before you hand the credential over.
   reported, but marked `not usable: no USAGE on schema ...`.
 - **Indirect write paths.** `SECURITY DEFINER` functions and procedures the
   login can execute run with their owner's privileges, so they're listed in
-  their own section, rated `superuser_equivalent` when the owner is a superuser
-  or a member of one, with a note when the function doesn't pin its
-  `search_path`.
+  their own section. One owned by a superuser is `superuser_equivalent`; any
+  other is rated by what its owner effectively holds on the scanned objects,
+  never below `write`. Notes flag a function that doesn't pin its
+  `search_path` and an owner that is a member of a superuser role (which
+  doesn't make it one).
 - **Future access.** Default privileges (`ALTER DEFAULT PRIVILEGES`), both
   database-wide and per schema, for tables, sequences and functions, plus
   Postgres's built-in `EXECUTE` for `PUBLIC` on new functions.

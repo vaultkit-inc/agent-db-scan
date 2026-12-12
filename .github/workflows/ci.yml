@@ -15,13 +15,20 @@ concurrency:
 
 jobs:
   test:
+    name: test (Postgres ${{ matrix.postgres }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 16 has per-grant INHERIT/SET options; 15 exercises the pre-16
+        # membership path (rolinherit, SET always allowed). schema.sql
+        # picks the matching grants for each.
+        postgres: ["15", "16"]
     services:
       # Mirrors docker-compose.yml so the tests' default DSNs
       # (localhost:55432, agent_db_scan/agent_db_scan) work unchanged.
-      # Must stay on 16+: schema.sql uses GRANT ... WITH INHERIT TRUE.
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_USER: agent_db_scan
           POSTGRES_PASSWORD: agent_db_scan

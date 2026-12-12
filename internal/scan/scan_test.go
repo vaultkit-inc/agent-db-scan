@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -170,7 +171,7 @@ func TestScan(t *testing.T) {
 
 		rotate, ok := findIndirect(rep.IndirectWritePaths, "app", "rotate_secret")
 		require.True(t, ok, "rotate_secret is executable via inherited app_reader")
-		assert.Equal(t, domain.AccessWrite, rotate.Level)
+		assert.Equal(t, domain.AccessAdmin, rotate.Level, "it runs as app_admin, which owns app.secrets")
 		assert.Equal(t, "inherited", rotate.Sources[0].Kind)
 		assert.Equal(t, "app_reader", rotate.Sources[0].Role)
 	})
@@ -343,14 +344,22 @@ func TestScan_PerGrantInheritAndSet(t *testing.T) {
 		assert.Equal(t, "inherited", reader.Kind)
 	})
 
-	t.Run("a grant with neither INHERIT nor SET gives nothing", func(t *testing.T) {
+	t.Run("a grant with neither INHERIT nor SET gives nothing (16+); before 16 SET is always allowed", func(t *testing.T) {
 		dsn := roleDSN(t, "AGENT_DB_SCAN_TEST_AGENT_NOSET_DSN", "agent_noset")
 		rep, err := scan.Scan(context.Background(), dsn, scan.Options{SchemaFilter: "app"})
 		require.NoError(t, err)
 
-		_, ok := findAccess(rep.Access, "app", "secrets")
-		assert.False(t, ok, "app_admin's ownership is neither inherited nor reachable with SET ROLE")
-		assert.Empty(t, rep.SetRoles)
+		secrets, ok := findAccess(rep.Access, "app", "secrets")
+		if serverVersionNum(t) >= 160000 {
+			assert.False(t, ok, "app_admin's ownership is neither inherited nor reachable with SET ROLE")
+			assert.Empty(t, rep.SetRoles)
+			return
+		}
+		require.True(t, ok, "before 16 any membership allows SET ROLE")
+		src, ok := findSourceByRole(secrets.Sources, "app_admin")
+		require.True(t, ok)
+		assert.Equal(t, "set_role", src.Kind)
+		assert.Equal(t, []string{"app_admin"}, rep.SetRoles)
 	})
 }
 
@@ -447,8 +456,25 @@ func TestScan_DefinerOwnedBySuperuserMember(t *testing.T) {
 
 	proxy, ok := findIndirect(rep.IndirectWritePaths, "edge", "proxy_definer")
 	require.True(t, ok)
-	assert.Equal(t, domain.AccessSuperuserEquivalent, proxy.Level,
-		"su_proxy is a member of a superuser role, so its function is rated as superuser-owned")
-	assert.True(t, proxy.Function.OwnerSuperuser)
-	assert.Equal(t, "agent_db_scan", proxy.Function.OwnerSuperuserVia)
+	// SUPERUSER isn't inherited and SET ROLE is refused inside a SECURITY
+	// DEFINER function, so the function runs with su_proxy's own effective
+	// privileges: it inherits agent_db_scan's ownership of the edge tables,
+	// which is admin, not superuser.
+	assert.Equal(t, domain.AccessAdmin, proxy.Level)
+	assert.False(t, proxy.Function.OwnerSuperuser, "su_proxy is not itself a superuser")
+	assert.Equal(t, "agent_db_scan", proxy.Function.OwnerSuperuserVia, "the membership is still reported")
+}
+
+// serverVersionNum returns the fixture's server_version_num, so tests can
+// assert the semantics of the version they run against.
+func serverVersionNum(t *testing.T) int {
+	t.Helper()
+	conn, err := pgx.Connect(context.Background(), testDSN(t))
+	require.NoError(t, err)
+	defer func() { _ = conn.Close(context.Background()) }()
+
+	var version int
+	require.NoError(t, conn.QueryRow(context.Background(),
+		"SELECT current_setting('server_version_num')::int").Scan(&version))
+	return version
 }

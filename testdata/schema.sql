@@ -32,7 +32,7 @@ GRANT app_admin TO app_noinherit;
 -- inherits the owning role, so this login can DROP/ALTER/re-grant the
 -- tables app_admin owns (app.secrets) and must be reported as admin there.
 CREATE ROLE app_owner_member LOGIN PASSWORD 'app_owner_member' INHERIT;
-GRANT app_admin TO app_owner_member WITH INHERIT TRUE;
+GRANT app_admin TO app_owner_member; -- inherited: the role is INHERIT (and on 16+ the grant defaults to INHERIT TRUE)
 
 -- Schema & objects -------------------------------------------------------
 
@@ -181,19 +181,37 @@ AS $$ SELECT 1 $$;
 
 -- Postgres 16 per-grant INHERIT and SET options -----------------------------
 
--- An INHERIT role whose grant says INHERIT FALSE: app_writer's access is
--- only reachable with SET ROLE.
+-- Postgres 16 moved INHERIT onto each grant and added SET. Before 16 a
+-- membership is inherited exactly when the member is INHERIT, and SET ROLE
+-- is always allowed. Each login below gets the same intent on both: the
+-- 16+ grant options, or the nearest pre-16 equivalent, so the tests cover
+-- both code paths (see the version checks in internal/scan/scan_test.go).
+--
+-- agent_inh_false:  app_writer reachable only with SET ROLE.
+-- agent_noinh_true: app_reader inherited even though the role says NOINHERIT
+--                   (16+); a plain INHERIT role before 16.
+-- agent_noset:      app_admin neither inherited nor SET-able (16+); before
+--                   16 SET can't be turned off, so it is SET-able.
 CREATE ROLE agent_inh_false LOGIN PASSWORD 'agent_inh_false' INHERIT;
-GRANT app_writer TO agent_inh_false WITH INHERIT FALSE;
-
--- A NOINHERIT role whose grant says INHERIT TRUE: app_reader's access is
--- inherited anyway.
 CREATE ROLE agent_noinh_true LOGIN PASSWORD 'agent_noinh_true' NOINHERIT;
-GRANT app_reader TO agent_noinh_true WITH INHERIT TRUE;
-
--- Neither inherited nor reachable with SET ROLE: grants nothing usable.
 CREATE ROLE agent_noset LOGIN PASSWORD 'agent_noset';
-GRANT app_admin TO agent_noset WITH INHERIT FALSE, SET FALSE;
+
+DO $$
+BEGIN
+    IF current_setting('server_version_num')::int >= 160000 THEN
+        EXECUTE 'GRANT app_writer TO agent_inh_false WITH INHERIT FALSE';
+        EXECUTE 'GRANT app_reader TO agent_noinh_true WITH INHERIT TRUE';
+        EXECUTE 'GRANT app_admin TO agent_noset WITH INHERIT FALSE, SET FALSE';
+    ELSE
+        ALTER ROLE agent_inh_false NOINHERIT;
+        GRANT app_writer TO agent_inh_false;
+        ALTER ROLE agent_noinh_true INHERIT;
+        GRANT app_reader TO agent_noinh_true;
+        ALTER ROLE agent_noset NOINHERIT;
+        GRANT app_admin TO agent_noset;
+    END IF;
+END
+$$;
 
 -- Superuser through SET ROLE ------------------------------------------------
 
