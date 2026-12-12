@@ -109,3 +109,44 @@ func TestResolver_BuiltinFunctionExecute(t *testing.T) {
 		assert.Contains(t, builtin(t, future).Note, "except functions created by locked_down")
 	})
 }
+
+func TestResolver_DefinerRatedByOwnersPrivileges(t *testing.T) {
+	r := privileges.NewResolver()
+	fn := func(owner string, superuser bool, via string) domain.SecurityDefinerFunction {
+		return domain.SecurityDefinerFunction{
+			Object: domain.DBObject{Schema: "app", Name: "f_" + owner, Kind: domain.KindFunction, Owner: owner,
+				ACL: []domain.ACLEntry{{Grantee: "", Privileges: []string{"EXECUTE"}}}},
+			Signature:         "app.f_" + owner + "()",
+			OwnerSuperuser:    superuser,
+			OwnerSuperuserVia: via,
+		}
+	}
+	in := privileges.Input{
+		Login:          "agent",
+		EffectiveRoles: []string{"agent"},
+		Objects: []domain.DBObject{
+			{Schema: "app", Name: "t", Kind: domain.KindTable, Owner: "root"},
+		},
+		SecurityDefinerFunctions: []domain.SecurityDefinerFunction{
+			fn("root", true, ""),
+			fn("proxy", false, "root"),  // inherits root: owns app.t through it
+			fn("member", false, "root"), // member of root without INHERIT: owns nothing
+		},
+		OwnerEffectiveRoles: map[string][]string{
+			"root":   {"root"},
+			"proxy":  {"proxy", "root"},
+			"member": {"member"},
+		},
+	}
+
+	paths, err := r.ResolveIndirectWritePaths(context.Background(), in)
+	require.NoError(t, err)
+	levels := map[string]domain.AccessLevel{}
+	for _, p := range paths {
+		levels[p.Function.Object.Owner] = p.Level
+	}
+
+	assert.Equal(t, domain.AccessSuperuserEquivalent, levels["root"], "only a superuser owner is superuser-equivalent")
+	assert.Equal(t, domain.AccessAdmin, levels["proxy"], "rated by what the owner effectively holds: ownership of app.t")
+	assert.Equal(t, domain.AccessWrite, levels["member"], "never below write: the body is unknown")
+}

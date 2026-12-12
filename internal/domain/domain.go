@@ -191,8 +191,8 @@ type SecurityDefinerFunction struct {
 	Object            DBObject // Kind is KindFunction; Owner and ACL come from pg_proc
 	Signature         string   // e.g. "public.reset_counter()"; functions can share a name, so we need the arguments too
 	IsProcedure       bool     // true for procedures (called with CALL), false for functions
-	OwnerSuperuser    bool     // the owner is a superuser or a member of one, the worst case
-	OwnerSuperuserVia string   `json:",omitempty"` // the superuser role the owner is a member of; "" if the owner itself is one
+	OwnerSuperuser    bool     // the owner itself is a superuser, the worst case
+	OwnerSuperuserVia string   `json:",omitempty"` // a superuser role the owner is only a member of; informational, since SUPERUSER isn't inherited
 	PinnedSearchPath  bool     // the function sets its own search_path, which protects it from hijacking
 }
 

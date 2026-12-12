@@ -105,15 +105,25 @@ func Scan(ctx context.Context, dsn string, opts Options) (rep *domain.Report, er
 		return nil, err
 	}
 
-	// A SECURITY DEFINER function runs as its owner; rate it as
-	// superuser-owned if the owner belongs to a superuser role at all.
+	// A SECURITY DEFINER function runs with its owner's own effective
+	// privileges: what the owner inherits, never SET ROLE (refused inside
+	// such a function) and never SUPERUSER through membership (not
+	// inherited). Membership in a superuser role is still worth a note.
+	ownerRoles := make(map[string][]string)
 	for i := range sdFunctions {
 		fn := &sdFunctions[i]
+		owner := fn.Object.Owner
+		if _, done := ownerRoles[owner]; !done {
+			roles, rerr := graph.Resolve(owner)
+			if rerr != nil {
+				roles = []string{owner}
+			}
+			ownerRoles[owner] = roles
+		}
 		if fn.OwnerSuperuser {
 			continue
 		}
-		if via, ok := graph.SuperuserAncestor(fn.Object.Owner); ok {
-			fn.OwnerSuperuser = true
+		if via, ok := graph.SuperuserAncestor(owner); ok {
 			fn.OwnerSuperuserVia = via
 		}
 	}
@@ -134,6 +144,7 @@ func Scan(ctx context.Context, dsn string, opts Options) (rep *domain.Report, er
 		RLS:                      rlsInfo,
 		SecurityDefinerFunctions: sdFunctions,
 		Schemas:                  schemas,
+		OwnerEffectiveRoles:      ownerRoles,
 	}
 
 	resolver := privileges.NewResolver()

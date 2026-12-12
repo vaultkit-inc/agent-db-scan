@@ -25,7 +25,8 @@ type Input struct {
 	DefaultACLs              []catalog.DefaultACLEntry
 	RLS                      []domain.RLSInfo
 	SecurityDefinerFunctions []domain.SecurityDefinerFunction
-	Schemas                  []domain.Schema // used to check USAGE; a schema missing here is assumed usable
+	Schemas                  []domain.Schema     // used to check USAGE; a schema missing here is assumed usable
+	OwnerEffectiveRoles      map[string][]string // per SECURITY DEFINER owner: the roles it holds automatically (itself included); missing means just itself
 }
 
 // Resolver turns an Input into a slice of domain.EffectiveAccess.
@@ -232,6 +233,8 @@ func (r *Resolver) ResolveIndirectWritePaths(ctx context.Context, in Input) ([]d
 
 	usage := newSchemaUsage(in, rs)
 
+	ownerLevels := &ownerLevelCache{r: r, in: in, levels: map[string]domain.AccessLevel{}}
+
 	var results []domain.IndirectWritePath
 
 	for _, fn := range in.SecurityDefinerFunctions {
@@ -267,7 +270,7 @@ func (r *Resolver) ResolveIndirectWritePaths(ctx context.Context, in Input) ([]d
 		results = append(results, domain.IndirectWritePath{
 			Function:  fn,
 			Sources:   sources,
-			Level:     indirectWriteLevel(fn),
+			Level:     indirectWriteLevel(fn, ownerLevels.get(owner)),
 			NotUsable: usage.notUsable(fn.Object.Schema),
 		})
 	}
@@ -276,14 +279,56 @@ func (r *Resolver) ResolveIndirectWritePaths(ctx context.Context, in Input) ([]d
 }
 
 // indirectWriteLevel rates a SECURITY DEFINER function the login can execute.
-// A superuser-owned one effectively lets the login run code as a superuser.
-// Otherwise it's Write, matching accessLevelFor's conservative EXECUTE rule:
-// we don't know what the function does, so we assume it can change data.
-func indirectWriteLevel(fn domain.SecurityDefinerFunction) domain.AccessLevel {
+// A function owned by a superuser lets the login run code as a superuser.
+// Any other runs with its owner's own effective privileges, so it is rated
+// by ownerLevel, the highest level the owner holds on the scanned objects,
+// but never below Write: we don't know what the body does, and the owner
+// may hold privileges outside the scan's scope (or CREATE on a schema).
+//
+// Membership in a superuser role doesn't count: SUPERUSER is an attribute
+// that is never inherited, and Postgres refuses SET ROLE inside a SECURITY
+// DEFINER function, so such an owner can't act as the superuser from it.
+func indirectWriteLevel(fn domain.SecurityDefinerFunction, ownerLevel domain.AccessLevel) domain.AccessLevel {
 	if fn.OwnerSuperuser {
 		return domain.AccessSuperuserEquivalent
 	}
+	if domain.AccessLevelRank[ownerLevel] > domain.AccessLevelRank[domain.AccessWrite] {
+		return ownerLevel
+	}
 	return domain.AccessWrite
+}
+
+// ownerLevelCache computes, once per owner, the highest level a SECURITY
+// DEFINER function's owner effectively holds on the scanned objects, by
+// resolving the owner as if it were the login.
+type ownerLevelCache struct {
+	r      *Resolver
+	in     Input
+	levels map[string]domain.AccessLevel
+}
+
+func (c *ownerLevelCache) get(owner string) domain.AccessLevel {
+	if level, ok := c.levels[owner]; ok {
+		return level
+	}
+	roles := c.in.OwnerEffectiveRoles[owner]
+	if len(roles) == 0 {
+		roles = []string{owner}
+	}
+	access, _ := c.r.Resolve(context.Background(), Input{
+		Login:          owner,
+		EffectiveRoles: roles,
+		Objects:        c.in.Objects,
+		Schemas:        c.in.Schemas,
+	})
+	level := domain.AccessNone
+	for _, a := range access {
+		if domain.AccessLevelRank[a.Level] > domain.AccessLevelRank[level] {
+			level = a.Level
+		}
+	}
+	c.levels[owner] = level
+	return level
 }
 
 // grantablePrivileges returns the privileges entry holds WITH GRANT OPTION.

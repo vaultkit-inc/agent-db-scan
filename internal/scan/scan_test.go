@@ -170,7 +170,7 @@ func TestScan(t *testing.T) {
 
 		rotate, ok := findIndirect(rep.IndirectWritePaths, "app", "rotate_secret")
 		require.True(t, ok, "rotate_secret is executable via inherited app_reader")
-		assert.Equal(t, domain.AccessWrite, rotate.Level)
+		assert.Equal(t, domain.AccessAdmin, rotate.Level, "it runs as app_admin, which owns app.secrets")
 		assert.Equal(t, "inherited", rotate.Sources[0].Kind)
 		assert.Equal(t, "app_reader", rotate.Sources[0].Role)
 	})
@@ -447,8 +447,11 @@ func TestScan_DefinerOwnedBySuperuserMember(t *testing.T) {
 
 	proxy, ok := findIndirect(rep.IndirectWritePaths, "edge", "proxy_definer")
 	require.True(t, ok)
-	assert.Equal(t, domain.AccessSuperuserEquivalent, proxy.Level,
-		"su_proxy is a member of a superuser role, so its function is rated as superuser-owned")
-	assert.True(t, proxy.Function.OwnerSuperuser)
-	assert.Equal(t, "agent_db_scan", proxy.Function.OwnerSuperuserVia)
+	// SUPERUSER isn't inherited and SET ROLE is refused inside a SECURITY
+	// DEFINER function, so the function runs with su_proxy's own effective
+	// privileges: it inherits agent_db_scan's ownership of the edge tables,
+	// which is admin, not superuser.
+	assert.Equal(t, domain.AccessAdmin, proxy.Level)
+	assert.False(t, proxy.Function.OwnerSuperuser, "su_proxy is not itself a superuser")
+	assert.Equal(t, "agent_db_scan", proxy.Function.OwnerSuperuserVia, "the membership is still reported")
 }
