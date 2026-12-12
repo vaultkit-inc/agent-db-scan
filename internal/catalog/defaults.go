@@ -42,17 +42,21 @@ var defaclObjTypeToKind = map[string]domain.ObjectKind{
 // will be readable by app_reader") — the resolver must surface these as
 // forward-looking access, not silently drop them because ListObjects never
 // saw a matching object.
-func (d *DefaultACLReader) ListDefaultACLs(ctx context.Context) ([]DefaultACLEntry, error) {
+//
+// With a schemaFilter, only that schema's rules and the database-wide ones
+// (which also cover new objects in that schema) are returned.
+func (d *DefaultACLReader) ListDefaultACLs(ctx context.Context, schemaFilter string) ([]DefaultACLEntry, error) {
 	rows, err := d.exec.Query(ctx, `
 		SELECT
 			r.rolname,
 			n.nspname,
 			a.defaclobjtype::text,
-			a.defaclacl::text[]
+			`+aclJSON("a.defaclacl")+`
 		FROM pg_default_acl a
 		JOIN pg_roles r ON r.oid = a.defaclrole
 		LEFT JOIN pg_namespace n ON n.oid = a.defaclnamespace
-	`)
+		WHERE $1 = '' OR a.defaclnamespace = 0 OR n.nspname = $1
+	`, schemaFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -63,9 +67,9 @@ func (d *DefaultACLReader) ListDefaultACLs(ctx context.Context) ([]DefaultACLEnt
 		var (
 			role, objType string
 			schema        *string // nullable: defaclnamespace can be NULL (database-wide)
-			aclText       []string
+			aclJSONText   []byte
 		)
-		if err := rows.Scan(&role, &schema, &objType, &aclText); err != nil {
+		if err := rows.Scan(&role, &schema, &objType, &aclJSONText); err != nil {
 			return nil, err
 		}
 
@@ -74,7 +78,7 @@ func (d *DefaultACLReader) ListDefaultACLs(ctx context.Context) ([]DefaultACLEnt
 			continue // e.g. "T" (types) — no domain.ObjectKind equivalent yet
 		}
 
-		acl, err := parseACL(aclText)
+		acl, err := decodeACL(aclJSONText)
 		if err != nil {
 			return nil, fmt.Errorf("parsing default acl for role %s: %w", role, err)
 		}

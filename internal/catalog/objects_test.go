@@ -116,3 +116,17 @@ func TestObjectReader_ListObjects(t *testing.T) {
 		assert.NotEmpty(t, objects, "explicitly requesting pg_catalog with includeSystem=true should return system objects")
 	})
 }
+
+func TestObjectReader_QuotedRoleNames(t *testing.T) {
+	objects := listObjects(t, "edge", false)
+
+	granted, ok := findObject(objects, "edge", "quoted_grant")
+	require.True(t, ok)
+	entry, ok := findACLEntry(granted.ACL, "Weird Role")
+	require.True(t, ok, "a grantee that needs quoting must come back as its plain role name, got %+v", granted.ACL)
+	assert.Equal(t, []string{"SELECT"}, entry.Privileges)
+
+	owned, ok := findObject(objects, "edge", "quoted_owner")
+	require.True(t, ok)
+	assert.Equal(t, "Weird Role", owned.Owner, "owner names must not be quoted")
+}

@@ -123,3 +123,102 @@ AS $$ SELECT count(*) FROM app.widgets $$;
 CREATE ROLE agent_ro LOGIN PASSWORD 'agent_ro';
 GRANT app_reader TO agent_ro;
 GRANT USAGE ON SCHEMA app TO agent_ro;
+-- Predefined roles ---------------------------------------------------------
+
+-- pg_read_all_data / pg_write_all_data grant data access without any ACL
+-- entry on the objects themselves. agent_alldata gets read directly and
+-- write through a group role, so both the direct and the inherited path are
+-- exercised.
+CREATE ROLE data_ops NOLOGIN;
+GRANT pg_write_all_data TO data_ops;
+CREATE ROLE agent_alldata LOGIN PASSWORD 'agent_alldata';
+GRANT pg_read_all_data TO agent_alldata;
+GRANT data_ops TO agent_alldata;
+
+-- Role names that need quoting ---------------------------------------------
+
+-- aclitem text quotes these ("\"Weird Role\"=r/..."), so reading grantees
+-- from that text misses them. Every place a role name appears is covered:
+-- a table grant, an owner, a function EXECUTE grant and a default ACL.
+CREATE SCHEMA edge;
+GRANT USAGE ON SCHEMA edge TO PUBLIC;
+
+CREATE ROLE "Weird Role" NOLOGIN;
+CREATE ROLE weird_member LOGIN PASSWORD 'weird_member';
+GRANT "Weird Role" TO weird_member;
+
+CREATE TABLE edge.quoted_grant (id int);
+GRANT SELECT ON edge.quoted_grant TO "Weird Role";
+
+CREATE TABLE edge.quoted_owner (id int);
+ALTER TABLE edge.quoted_owner OWNER TO "Weird Role";
+
+CREATE FUNCTION edge.quoted_definer() RETURNS void
+LANGUAGE sql SECURITY DEFINER
+SET search_path = edge, pg_temp
+AS $$ SELECT 1 $$;
+REVOKE EXECUTE ON FUNCTION edge.quoted_definer() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION edge.quoted_definer() TO "Weird Role";
+
+ALTER DEFAULT PRIVILEGES FOR ROLE app_admin IN SCHEMA edge
+    GRANT INSERT ON TABLES TO "Weird Role";
+
+-- Schema USAGE -------------------------------------------------------------
+
+-- Nobody but the owner has USAGE on `hidden`, so the SELECT granted on
+-- hidden.t and the PUBLIC EXECUTE on hidden.definer() can't actually be
+-- used. pg_read_all_data includes USAGE on every schema, so agent_alldata
+-- can use them.
+CREATE SCHEMA hidden;
+REVOKE ALL ON SCHEMA hidden FROM PUBLIC;
+
+CREATE TABLE hidden.t (id int);
+GRANT SELECT ON hidden.t TO app_reader;
+
+CREATE FUNCTION hidden.definer() RETURNS void
+LANGUAGE sql SECURITY DEFINER
+AS $$ SELECT 1 $$;
+
+-- Postgres 16 per-grant INHERIT and SET options -----------------------------
+
+-- An INHERIT role whose grant says INHERIT FALSE: app_writer's access is
+-- only reachable with SET ROLE.
+CREATE ROLE agent_inh_false LOGIN PASSWORD 'agent_inh_false' INHERIT;
+GRANT app_writer TO agent_inh_false WITH INHERIT FALSE;
+
+-- A NOINHERIT role whose grant says INHERIT TRUE: app_reader's access is
+-- inherited anyway.
+CREATE ROLE agent_noinh_true LOGIN PASSWORD 'agent_noinh_true' NOINHERIT;
+GRANT app_reader TO agent_noinh_true WITH INHERIT TRUE;
+
+-- Neither inherited nor reachable with SET ROLE: grants nothing usable.
+CREATE ROLE agent_noset LOGIN PASSWORD 'agent_noset';
+GRANT app_admin TO agent_noset WITH INHERIT FALSE, SET FALSE;
+
+-- Superuser through SET ROLE ------------------------------------------------
+
+-- Superuser is an attribute, never inherited, but a member with the SET
+-- option can SET ROLE to the superuser and act as it.
+CREATE ROLE agent_su_set LOGIN PASSWORD 'agent_su_set' NOINHERIT;
+GRANT agent_db_scan TO agent_su_set;
+
+-- Partitioned tables ---------------------------------------------------------
+
+-- Grants on the partitioned parent (relkind 'p') are what queries through
+-- the parent check, so the parent must be scanned, not only its partitions.
+CREATE TABLE edge.parted (id int) PARTITION BY RANGE (id);
+CREATE TABLE edge.parted_1 PARTITION OF edge.parted FOR VALUES FROM (0) TO (100);
+GRANT SELECT ON edge.parted TO app_reader;
+ALTER TABLE edge.parted ENABLE ROW LEVEL SECURITY;
+
+-- SECURITY DEFINER owned by a member of a superuser -------------------------
+
+-- su_proxy isn't a superuser itself but is a member of one, so a function it
+-- owns is rated like a superuser-owned one.
+CREATE ROLE su_proxy NOLOGIN;
+GRANT agent_db_scan TO su_proxy;
+CREATE FUNCTION edge.proxy_definer() RETURNS void
+LANGUAGE sql SECURITY DEFINER
+SET search_path = edge, pg_temp
+AS $$ SELECT 1 $$;
+ALTER FUNCTION edge.proxy_definer() OWNER TO su_proxy;

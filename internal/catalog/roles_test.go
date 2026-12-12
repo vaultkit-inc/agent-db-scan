@@ -68,18 +68,43 @@ func TestRoleReader_ListRoles(t *testing.T) {
 	t.Run("populates MemberOf from pg_auth_members", func(t *testing.T) {
 		service, ok := findRole(roles, "app_service")
 		require.True(t, ok)
-		require.Contains(t, service.MemberOf, "app_writer")
-		require.NotContains(t, service.MemberOf, "app_reader") // transitive, not direct — that's Graph's job
+		require.Contains(t, memberNames(service), "app_writer")
+		require.NotContains(t, memberNames(service), "app_reader") // transitive, not direct — that's Graph's job
 
 		writer, ok := findRole(roles, "app_writer")
 		require.True(t, ok)
-		require.Contains(t, writer.MemberOf, "app_reader")
+		require.Contains(t, memberNames(writer), "app_reader")
 	})
 
 	t.Run("a NOINHERIT role is still listed, just flagged Inherit=false", func(t *testing.T) {
 		noinherit, ok := findRole(roles, "app_noinherit")
 		require.True(t, ok)
 		require.False(t, noinherit.Inherit)
-		require.Contains(t, noinherit.MemberOf, "app_admin") // membership exists even though it's dormant
+		require.Contains(t, memberNames(noinherit), "app_admin") // membership exists even though it's dormant
 	})
+}
+
+func TestRoleReader_MembershipOptions(t *testing.T) {
+	roles := listRoles(t)
+
+	inhFalse, ok := findRole(roles, "agent_inh_false")
+	require.True(t, ok)
+	require.Len(t, inhFalse.MemberOf, 1)
+	require.Equal(t, domain.Membership{Role: "app_writer", Inherit: false, Set: true}, inhFalse.MemberOf[0])
+
+	noinhTrue, ok := findRole(roles, "agent_noinh_true")
+	require.True(t, ok)
+	require.Equal(t, []domain.Membership{{Role: "app_reader", Inherit: true, Set: true}}, noinhTrue.MemberOf)
+
+	noset, ok := findRole(roles, "agent_noset")
+	require.True(t, ok)
+	require.Equal(t, []domain.Membership{{Role: "app_admin", Inherit: false, Set: false}}, noset.MemberOf)
+}
+
+func memberNames(r domain.Role) []string {
+	names := make([]string, 0, len(r.MemberOf))
+	for _, m := range r.MemberOf {
+		names = append(names, m.Role)
+	}
+	return names
 }

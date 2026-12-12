@@ -338,7 +338,16 @@ func TestResolver_ResolveFuture(t *testing.T) {
 			DefaultACLs:    acls,
 		})
 		require.NoError(t, err)
-		return got
+
+		// Every scan carries Postgres's built-in PUBLIC EXECUTE on new
+		// functions (tested on its own); leave it out here.
+		var rules []domain.ForwardLookingAccess
+		for _, f := range got {
+			if f.CreatorRole != "" {
+				rules = append(rules, f)
+			}
+		}
+		return rules
 	}
 
 	t.Run("a default ACL granting the login surfaces as forward-looking access", func(t *testing.T) {

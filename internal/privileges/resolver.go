@@ -1,8 +1,8 @@
 // Package privileges is the Privilege Resolver: it combines everything the
 // catalog and role graph packages read — direct grants, inherited grants,
-// PUBLIC grants, ownership, and default privileges — into one
-// domain.EffectiveAccess per object, with a human-readable explanation of
-// why the access exists.
+// PUBLIC grants, ownership, predefined roles, access reachable with SET
+// ROLE, and default privileges — into one domain.EffectiveAccess per object,
+// with a human-readable explanation of why the access exists.
 package privileges
 
 import (
@@ -17,12 +17,15 @@ import (
 // already-read data rather than an Executor — the resolver does no I/O.
 type Input struct {
 	Login                    string
-	IsSuperuser              bool     // true if Login (or any role it inherits) is a Postgres superuser
+	IsSuperuser              bool     // Login is a superuser, or can SET ROLE to one (superuser is never inherited)
+	SuperuserVia             string   // the superuser role Login can SET ROLE to; "" if Login itself is one
 	EffectiveRoles           []string // from roles.Graph.Resolve(Login); includes Login itself
+	SetRoles                 []string // from roles.Graph.SetRoles(Login): reachable only with SET ROLE
 	Objects                  []domain.DBObject
 	DefaultACLs              []catalog.DefaultACLEntry
 	RLS                      []domain.RLSInfo
 	SecurityDefinerFunctions []domain.SecurityDefinerFunction
+	Schemas                  []domain.Schema // used to check USAGE; a schema missing here is assumed usable
 }
 
 // Resolver turns an Input into a slice of domain.EffectiveAccess.
@@ -37,6 +40,7 @@ func NewResolver() *Resolver {
 // regardless of any explicit ACL entry.
 var ownerPrivileges = map[domain.ObjectKind][]string{
 	domain.KindTable:            {"SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"},
+	domain.KindPartitionedTable: {"SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"},
 	domain.KindView:             {"SELECT", "INSERT", "UPDATE", "DELETE"},
 	domain.KindMaterializedView: {"SELECT"},
 	domain.KindSequence:         {"SELECT", "UPDATE", "USAGE"},
@@ -48,10 +52,9 @@ var ownerPrivileges = map[domain.ObjectKind][]string{
 // login has any access to. Objects with no applicable grant are omitted —
 // this reports access, not the absence of it.
 //
-// Default privileges (in.DefaultACLs) are deliberately NOT handled here —
+// Default privileges (in.DefaultACLs) are deliberately NOT handled here:
 // they describe access to objects that don't exist yet, which doesn't fit
-// EffectiveAccess's Object field. That needs its own method and a new
-// domain type once we design it — see the note below the code.
+// EffectiveAccess's Object field. ResolveFuture handles them.
 func (r *Resolver) Resolve(ctx context.Context, in Input) ([]domain.EffectiveAccess, error) {
 	if in.IsSuperuser {
 		return r.resolveSuperuser(in), nil
@@ -62,17 +65,17 @@ func (r *Resolver) Resolve(ctx context.Context, in Input) ([]domain.EffectiveAcc
 		rlsByTable[info.Schema+"."+info.Table] = info
 	}
 
-	effectiveRoleSet := make(map[string]bool, len(in.EffectiveRoles))
-	for _, role := range in.EffectiveRoles {
-		effectiveRoleSet[role] = true
-	}
+	rs := newRoleSets(in)
+	effectiveRoleSet := rs.inherited
+
+	usage := newSchemaUsage(in, rs)
 
 	var results []domain.EffectiveAccess
 
 	for _, obj := range in.Objects {
 		var sources []domain.AccessSource
 		var privileges []string
-		hasGrantOption := false
+		var grantable []string // privileges the login can re-grant
 		// Owner rights belong to the owning role and every member that
 		// inherits it; effectiveRoleSet includes the login and already
 		// excludes roles reached only through NOINHERIT.
@@ -89,8 +92,21 @@ func (r *Resolver) Resolve(ctx context.Context, in Input) ([]domain.EffectiveAcc
 			privileges = unionPrivileges(privileges, privs)
 		}
 
+		// Ownership reachable only with SET ROLE is still reported, as a
+		// set_role source: anyone using the login can take it.
+		ownerViaSet := !isOwner && rs.set[obj.Owner]
+		if ownerViaSet {
+			privs := ownerPrivileges[obj.Kind]
+			sources = append(sources, domain.AccessSource{
+				Role:       obj.Owner,
+				Privileges: privs,
+				Kind:       "set_role",
+			})
+			privileges = unionPrivileges(privileges, privs)
+		}
+
 		for _, entry := range obj.ACL {
-			kind, matched := classifyGrantee(entry.Grantee, in.Login, effectiveRoleSet)
+			kind, matched := rs.classify(entry.Grantee)
 			if !matched {
 				continue
 			}
@@ -104,9 +120,14 @@ func (r *Resolver) Resolve(ctx context.Context, in Input) ([]domain.EffectiveAcc
 				Kind:       kind,
 			})
 			privileges = unionPrivileges(privileges, entry.Privileges)
-			if entry.GrantOption {
-				hasGrantOption = true
-			}
+			grantable = unionPrivileges(grantable, grantablePrivileges(entry))
+		}
+
+		// Predefined roles such as pg_write_all_data grant access without
+		// appearing in the object's ACL.
+		for _, src := range rs.predefinedSources(obj.Kind) {
+			sources = append(sources, src)
+			privileges = unionPrivileges(privileges, src.Privileges)
 		}
 
 		if len(sources) == 0 {
@@ -123,10 +144,11 @@ func (r *Resolver) Resolve(ctx context.Context, in Input) ([]domain.EffectiveAcc
 
 		results = append(results, domain.EffectiveAccess{
 			Object:     obj,
-			Level:      accessLevelFor(obj.Kind, privileges, isOwner, hasGrantOption),
+			Level:      accessLevelFor(obj.Kind, privileges, isOwner || ownerViaSet, grantable),
 			Privileges: privileges,
 			Sources:    sources,
 			RLS:        rls,
+			NotUsable:  usage.notUsable(obj.Schema),
 		})
 	}
 
@@ -146,10 +168,7 @@ func (r *Resolver) ResolveFuture(ctx context.Context, in Input) ([]domain.Forwar
 		return nil, nil
 	}
 
-	effectiveRoleSet := make(map[string]bool, len(in.EffectiveRoles))
-	for _, role := range in.EffectiveRoles {
-		effectiveRoleSet[role] = true
-	}
+	rs := newRoleSets(in)
 
 	var results []domain.ForwardLookingAccess
 
@@ -158,7 +177,7 @@ func (r *Resolver) ResolveFuture(ctx context.Context, in Input) ([]domain.Forwar
 		var privileges []string
 
 		for _, entry := range def.ACL {
-			kind, matched := classifyGrantee(entry.Grantee, in.Login, effectiveRoleSet)
+			kind, matched := rs.classify(entry.Grantee)
 			if !matched {
 				continue
 			}
@@ -189,6 +208,9 @@ func (r *Resolver) ResolveFuture(ctx context.Context, in Input) ([]domain.Forwar
 		})
 	}
 
+	results = append(results, rs.predefinedFutureAccess()...)
+	results = append(results, builtinFunctionExecute(in.DefaultACLs))
+
 	return results, nil
 }
 
@@ -198,24 +220,24 @@ func (r *Resolver) ResolveFuture(ctx context.Context, in Input) ([]domain.Forwar
 //
 // Skipped:
 //   - a superuser login: it already has every privilege, so nothing is indirect
-//   - functions the login owns or inherits ownership of: executing them grants
-//     nothing the login doesn't already hold
+//   - functions the login owns, inherits ownership of, or can SET ROLE to the
+//     owner of: executing them grants nothing the login can't already get
 func (r *Resolver) ResolveIndirectWritePaths(ctx context.Context, in Input) ([]domain.IndirectWritePath, error) {
 	if in.IsSuperuser {
 		return nil, nil
 	}
 
-	effectiveRoleSet := make(map[string]bool, len(in.EffectiveRoles))
-	for _, role := range in.EffectiveRoles {
-		effectiveRoleSet[role] = true
-	}
+	rs := newRoleSets(in)
+	effectiveRoleSet := rs.inherited
+
+	usage := newSchemaUsage(in, rs)
 
 	var results []domain.IndirectWritePath
 
 	for _, fn := range in.SecurityDefinerFunctions {
 		owner := fn.Object.Owner
-		if owner == in.Login || effectiveRoleSet[owner] {
-			continue // the login already holds the owner's privileges
+		if owner == in.Login || effectiveRoleSet[owner] || rs.set[owner] {
+			continue // the login already holds, or can SET ROLE to, the owner's privileges
 		}
 
 		var sources []domain.AccessSource
@@ -223,7 +245,7 @@ func (r *Resolver) ResolveIndirectWritePaths(ctx context.Context, in Input) ([]d
 			if !containsPrivilege(entry.Privileges, "EXECUTE") {
 				continue
 			}
-			kind, matched := classifyGrantee(entry.Grantee, in.Login, effectiveRoleSet)
+			kind, matched := rs.classify(entry.Grantee)
 			if !matched {
 				continue
 			}
@@ -243,9 +265,10 @@ func (r *Resolver) ResolveIndirectWritePaths(ctx context.Context, in Input) ([]d
 		}
 
 		results = append(results, domain.IndirectWritePath{
-			Function: fn,
-			Sources:  sources,
-			Level:    indirectWriteLevel(fn),
+			Function:  fn,
+			Sources:   sources,
+			Level:     indirectWriteLevel(fn),
+			NotUsable: usage.notUsable(fn.Object.Schema),
 		})
 	}
 
@@ -263,6 +286,19 @@ func indirectWriteLevel(fn domain.SecurityDefinerFunction) domain.AccessLevel {
 	return domain.AccessWrite
 }
 
+// grantablePrivileges returns the privileges entry holds WITH GRANT OPTION.
+// An entry that sets GrantOption without saying which privileges it covers
+// is treated as covering all of them: the conservative reading.
+func grantablePrivileges(entry domain.ACLEntry) []string {
+	if len(entry.GrantablePrivileges) > 0 {
+		return entry.GrantablePrivileges
+	}
+	if entry.GrantOption {
+		return entry.Privileges
+	}
+	return nil
+}
+
 // containsPrivilege reports whether privs includes p.
 func containsPrivilege(privs []string, p string) bool {
 	for _, x := range privs {
@@ -277,34 +313,97 @@ func containsPrivilege(privs []string, p string) bool {
 // check Postgres has, so computing a "real" per-privilege breakdown would
 // misrepresent restrictions that don't actually apply.
 func (r *Resolver) resolveSuperuser(in Input) []domain.EffectiveAccess {
+	source := domain.AccessSource{Role: in.Login, Kind: "superuser"}
+	if in.SuperuserVia != "" {
+		source = domain.AccessSource{Role: in.SuperuserVia, Kind: "set_role"}
+	}
+
+	inherited := make(map[string]bool, len(in.EffectiveRoles))
+	for _, role := range in.EffectiveRoles {
+		inherited[role] = true
+	}
+
 	results := make([]domain.EffectiveAccess, 0, len(in.Objects))
 	for _, obj := range in.Objects {
+		// Ownership adds no privileges a superuser lacks, but it's still a
+		// fact worth reporting: it survives losing the superuser attribute.
+		sources := []domain.AccessSource{source}
+		if obj.Owner == in.Login || inherited[obj.Owner] {
+			sources = append(sources, domain.AccessSource{
+				Role:       obj.Owner,
+				Privileges: ownerPrivileges[obj.Kind],
+				Kind:       "ownership",
+				Inherited:  obj.Owner != in.Login,
+			})
+		}
 		results = append(results, domain.EffectiveAccess{
 			Object:     obj,
 			Level:      domain.AccessSuperuserEquivalent,
 			Privileges: []string{"ALL"},
-			Sources: []domain.AccessSource{
-				{Role: in.Login, Kind: "superuser"},
-			},
-			RLS: nil, // RLS doesn't apply to a superuser
+			Sources:    sources,
+			RLS:        nil, // RLS doesn't apply to a superuser
 		})
 	}
 	return results
 }
 
-// classifyGrantee determines whether an ACL entry's grantee applies to
-// login, and if so, how.
-func classifyGrantee(grantee, login string, effectiveRoles map[string]bool) (kind string, matched bool) {
+// roleSets holds the roles a login holds automatically (inherited, which
+// includes the login itself) and those it can reach only with SET ROLE.
+type roleSets struct {
+	login     string
+	inherited map[string]bool
+	set       map[string]bool
+	inOrder   []string // inherited, in graph order
+	setOrder  []string // set, in graph order
+}
+
+func newRoleSets(in Input) roleSets {
+	rs := roleSets{
+		login:     in.Login,
+		inherited: make(map[string]bool, len(in.EffectiveRoles)),
+		set:       make(map[string]bool, len(in.SetRoles)),
+		inOrder:   in.EffectiveRoles,
+	}
+	for _, role := range in.EffectiveRoles {
+		rs.inherited[role] = true
+	}
+	for _, role := range in.SetRoles {
+		if !rs.inherited[role] {
+			rs.set[role] = true
+			rs.setOrder = append(rs.setOrder, role)
+		}
+	}
+	return rs
+}
+
+// classify determines whether an ACL entry's grantee applies to the login,
+// and if so, how: "public", "direct", "inherited" or "set_role".
+func (rs roleSets) classify(grantee string) (kind string, matched bool) {
 	switch {
 	case grantee == "":
 		return "public", true
-	case grantee == login:
+	case grantee == rs.login:
 		return "direct", true
-	case effectiveRoles[grantee]:
+	case rs.inherited[grantee]:
 		return "inherited", true
+	case rs.set[grantee]:
+		return "set_role", true
 	default:
 		return "", false
 	}
+}
+
+// predefinedSources returns a source per data-access predefined role that
+// applies to an object of kind: "predefined" when inherited, "set_role"
+// when reachable only with SET ROLE.
+func (rs roleSets) predefinedSources(kind domain.ObjectKind) []domain.AccessSource {
+	sources := predefinedSources(rs.inOrder, kind, "predefined")
+	return append(sources, predefinedSources(rs.setOrder, kind, "set_role")...)
+}
+
+// predefinedFutureAccess is predefinedFutureAccess over both role sets.
+func (rs roleSets) predefinedFutureAccess() []domain.ForwardLookingAccess {
+	return predefinedFutureAccess(rs)
 }
 
 // unionPrivileges merges add into existing, deduplicating.
@@ -334,9 +433,10 @@ func unionPrivileges(existing, add []string) []string {
 // accessLevelFor derives a coarse AccessLevel from a login's union of raw
 // privileges on an object, classified per object kind.
 //
-//   - Ownership, or holding a grant option on anything, always implies
-//     Admin — both mean the login can control the object or re-grant
-//     access, regardless of which specific privileges are listed.
+//   - Ownership always implies Admin.
+//   - A grant option implies Admin only when a re-grantable privilege is
+//     itself Write or above: re-granting SELECT only shares read access,
+//     re-granting INSERT hands out write access.
 //   - Tables/views/foreign tables: TRUNCATE, REFERENCES and TRIGGER are
 //     Admin (schema-shape/control-adjacent, not ordinary row DML);
 //     INSERT/UPDATE/DELETE -> Write; SELECT -> Read.
@@ -348,16 +448,20 @@ func accessLevelFor(
 	kind domain.ObjectKind,
 	privileges []string,
 	isOwner bool,
-	hasGrantOption bool,
+	grantable []string,
 ) domain.AccessLevel {
-	if isOwner || hasGrantOption {
+	if isOwner {
+		return domain.AccessAdmin
+	}
+	if len(grantable) > 0 &&
+		domain.AccessLevelRank[accessLevelFor(kind, grantable, false, nil)] >= domain.AccessLevelRank[domain.AccessWrite] {
 		return domain.AccessAdmin
 	}
 
 	hasWrite, hasRead := false, false
 	for _, p := range privileges {
 		switch kind {
-		case domain.KindTable, domain.KindView, domain.KindMaterializedView, domain.KindForeignTable:
+		case domain.KindTable, domain.KindPartitionedTable, domain.KindView, domain.KindMaterializedView, domain.KindForeignTable:
 			switch p {
 			case "TRUNCATE", "REFERENCES", "TRIGGER":
 				return domain.AccessAdmin

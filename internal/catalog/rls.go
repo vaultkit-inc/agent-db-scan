@@ -23,7 +23,7 @@ func (r *RLSReader) ListRLS(ctx context.Context) ([]domain.RLSInfo, error) {
 		SELECT n.nspname, c.relname, c.relrowsecurity, c.relforcerowsecurity
 		FROM pg_class c
 		JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE c.relkind = 'r'
+		WHERE c.relkind IN ('r', 'p')
 		  AND (
 		    c.relrowsecurity
 		    OR EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid)

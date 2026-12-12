@@ -144,9 +144,11 @@ type summary struct {
 	canRead        bool
 	canWrite       bool
 	hasAdmin       bool
-	isSuperuser    bool
 	futureAccess   int
 	indirectWrites int
+
+	notUsableObjects   int
+	notUsableFunctions int
 }
 
 // buildSummary derives the information shown in SUMMARY.
@@ -163,9 +165,27 @@ func buildSummary(rep *domain.Report) summary {
 		indirectWrites: len(rep.IndirectWritePaths),
 	}
 
+	// Superuser comes from the report, not from per-object levels, so a
+	// superuser scan with nothing in scope still says so.
+	if rep.Superuser {
+		s.hasAdmin = true
+		s.canRead = true
+		s.canWrite = true
+	}
+
+	for _, path := range rep.IndirectWritePaths {
+		if path.NotUsable != "" {
+			s.notUsableFunctions++
+		}
+	}
+
 	for _, access := range rep.Access {
+		if access.NotUsable != "" {
+			s.notUsableObjects++
+		}
+
 		switch access.Object.Kind {
-		case domain.KindTable:
+		case domain.KindTable, domain.KindPartitionedTable:
 			s.tables++
 
 		case domain.KindView, domain.KindMaterializedView:
@@ -198,7 +218,6 @@ func buildSummary(rep *domain.Report) summary {
 
 		case domain.AccessSuperuserEquivalent:
 			s.hasAdmin = true
-			s.isSuperuser = true
 			s.canRead = true
 			s.canWrite = true
 		}
@@ -289,12 +308,34 @@ func renderSummary(
 		yesNo(s.hasAdmin, useColor),
 	)
 
-	if s.isSuperuser {
+	if rep.Superuser {
+		via := ""
+		if rep.SuperuserVia != "" {
+			via = ", via SET ROLE " + rep.SuperuserVia
+		}
 		fmt.Fprintf(
 			tw,
-			"  Superuser\t%s\n",
+			"  Superuser\t%s%s\n",
 			yesNo(true, useColor),
+			via,
 		)
+	}
+
+	if len(rep.SetRoles) > 0 {
+		fmt.Fprintf(tw, "  SET ROLE\t%s (access below marked SET ROLE needs it first)\n", strings.Join(rep.SetRoles, ", "))
+	}
+
+	if len(rep.PredefinedRoles) > 0 {
+		names := make([]string, 0, len(rep.PredefinedRoles))
+		for _, p := range rep.PredefinedRoles {
+			names = append(names, p.Role)
+		}
+		fmt.Fprintf(tw, "  Predefined roles\t%s\n", strings.Join(names, ", "))
+	}
+
+	if s.notUsableObjects > 0 || s.notUsableFunctions > 0 {
+		fmt.Fprintf(tw, "  Not usable\t%d objects, %d functions (no USAGE on their schema)\n",
+			s.notUsableObjects, s.notUsableFunctions)
 	}
 
 	if s.owned > 0 {
@@ -413,6 +454,19 @@ func renderCurrentAccess(
 		lastHeader = "PRIVILEGES\tSOURCES"
 	}
 
+	// NOTE only appears when some row needs it, so the common case keeps
+	// its four columns.
+	showNote := false
+	for _, access := range sorted {
+		if access.NotUsable != "" {
+			showNote = true
+			break
+		}
+	}
+	if showNote {
+		lastHeader += "\tNOTE"
+	}
+
 	fmt.Fprintf(
 		tw,
 		"  OBJECT\tKIND\t%s\t%s\n",
@@ -429,6 +483,9 @@ func renderCurrentAccess(
 		if verbose {
 			lastCols = formatPrivileges(access.Privileges) +
 				"\t" + formatSourcesFull(access.Sources)
+		}
+		if showNote {
+			lastCols += "\t" + notUsableNote(access.NotUsable)
 		}
 
 		fmt.Fprintf(
@@ -536,7 +593,7 @@ func renderIndirectWritePaths(
 			path.Function.Object.Owner,
 			colorLevel(fmt.Sprintf("%*s", levelWidth, path.Level), path.Level, useColor),
 			via,
-			functionNote(path.Function),
+			functionNote(path),
 		)
 	}
 
@@ -560,11 +617,26 @@ func functionName(fn domain.SecurityDefinerFunction) string {
 	return prefix + fn.Signature
 }
 
+// notUsableNote renders a NotUsable reason for the NOTE column.
+func notUsableNote(reason string) string {
+	if reason == "" {
+		return ""
+	}
+	return "not usable: " + reason
+}
+
 // functionNote adds short facts worth a reviewer's attention.
-func functionNote(fn domain.SecurityDefinerFunction) string {
+func functionNote(path domain.IndirectWritePath) string {
+	fn := path.Function
 	var notes []string
+	if path.NotUsable != "" {
+		notes = append(notes, notUsableNote(path.NotUsable))
+	}
 	if fn.IsProcedure {
 		notes = append(notes, "procedure")
+	}
+	if fn.OwnerSuperuserVia != "" {
+		notes = append(notes, "owner is a member of superuser "+fn.OwnerSuperuserVia)
 	}
 	if !fn.PinnedSearchPath {
 		notes = append(notes, "search_path not pinned")
@@ -639,7 +711,7 @@ func renderFutureAccess(
 			if _, err := fmt.Fprintf(
 				w,
 				"  New objects created by %s database-wide:\n",
-				key.creator,
+				creatorName(key.creator),
 			); err != nil {
 				return err
 			}
@@ -647,7 +719,7 @@ func renderFutureAccess(
 			if _, err := fmt.Fprintf(
 				w,
 				"  New objects created by %s in %s:\n",
-				key.creator,
+				creatorName(key.creator),
 				key.schema,
 			); err != nil {
 				return err
@@ -673,10 +745,11 @@ func renderFutureAccess(
 		for _, access := range entries {
 			fmt.Fprintf(
 				tw,
-				"    %s\t%s\tvia %s\n",
+				"    %s\t%s\tvia %s%s\n",
 				access.ObjectKind,
 				formatPrivileges(access.Privileges),
 				formatSources(access.Sources),
+				futureNote(access.Note),
 			)
 		}
 
@@ -696,6 +769,16 @@ func renderFutureAccess(
 	return err
 }
 
+// creatorName renders a FUTURE ACCESS creator. An empty CreatorRole means
+// the rule covers objects created by any role (predefined roles and
+// Postgres's built-in defaults).
+func creatorName(creator string) string {
+	if creator == "" {
+		return "any role"
+	}
+	return creator
+}
+
 // renderFutureAccessFlat is the verbose FUTURE ACCESS view: one row per
 // default-privilege rule, in the report's original order.
 func renderFutureAccessFlat(w io.Writer, rep *domain.Report) error {
@@ -713,10 +796,10 @@ func renderFutureAccessFlat(w io.Writer, rep *domain.Report) error {
 			tw,
 			"  %s\t%s\t%s\t%s\t%s\n",
 			schema,
-			access.CreatorRole,
+			creatorName(access.CreatorRole),
 			access.ObjectKind,
 			formatPrivileges(access.Privileges),
-			formatSourcesFull(access.Sources),
+			formatSourcesFull(access.Sources)+futureNote(access.Note),
 		)
 	}
 
@@ -727,6 +810,14 @@ func renderFutureAccessFlat(w io.Writer, rep *domain.Report) error {
 	_, err := fmt.Fprintln(w)
 
 	return err
+}
+
+// futureNote renders a FUTURE ACCESS note after the sources.
+func futureNote(note string) string {
+	if note == "" {
+		return ""
+	}
+	return " (" + note + ")"
 }
 
 // renderWarnings prints warnings already generated elsewhere in the scanner.
@@ -915,7 +1006,7 @@ func joinSources(
 			fmt.Sprintf(
 				"%s (%s)",
 				role,
-				source.Kind,
+				sourceKindLabel(source.Kind),
 			),
 		)
 	}
@@ -931,6 +1022,16 @@ func joinSources(
 	}
 
 	return strings.Join(parts, ", ")
+}
+
+// sourceKindLabel is how a source kind reads in the table output. A
+// set_role source is spelled as the SQL the login would have to run, so it
+// can't be mistaken for access the login already uses.
+func sourceKindLabel(kind string) string {
+	if kind == "set_role" {
+		return "SET ROLE"
+	}
+	return kind
 }
 
 // yesNo renders a boolean used in SUMMARY.

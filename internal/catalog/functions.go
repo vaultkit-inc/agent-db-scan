@@ -24,7 +24,7 @@ func NewFunctionReader(exec Executor) *FunctionReader {
 //
 // Unlike tables, a function with a NULL ACL is NOT owner-only: Postgres
 // grants EXECUTE to PUBLIC by default. acldefault('f', owner) expands that
-// implicit default into real entries, so parseACL sees the PUBLIC grant.
+// implicit default into real entries, so the PUBLIC grant is read like any other.
 func (f *FunctionReader) ListSecurityDefinerFunctions(ctx context.Context, schemaFilter string, includeSystem bool) ([]domain.SecurityDefinerFunction, error) {
 	rows, err := f.exec.Query(ctx, `
     SELECT
@@ -32,9 +32,9 @@ func (f *FunctionReader) ListSecurityDefinerFunctions(ctx context.Context, schem
         p.proname,
         p.oid::regprocedure::text,
         p.prokind::text,
-        p.proowner::regrole::text,
+        o.rolname,
         o.rolsuper,
-        COALESCE(p.proacl, acldefault('f', p.proowner))::text[],
+        `+aclJSON("COALESCE(p.proacl, acldefault('f', p.proowner))")+`,
         COALESCE(p.proconfig, '{}'::text[])
     FROM pg_proc p
     JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -61,13 +61,14 @@ func (f *FunctionReader) ListSecurityDefinerFunctions(ctx context.Context, schem
 		var (
 			schema, name, signature, prokind, owner string
 			ownerSuperuser                          bool
-			aclText, config                         []string
+			aclJSONText                             []byte
+			config                                  []string
 		)
-		if err := rows.Scan(&schema, &name, &signature, &prokind, &owner, &ownerSuperuser, &aclText, &config); err != nil {
+		if err := rows.Scan(&schema, &name, &signature, &prokind, &owner, &ownerSuperuser, &aclJSONText, &config); err != nil {
 			return nil, err
 		}
 
-		acl, err := parseACL(aclText)
+		acl, err := decodeACL(aclJSONText)
 		if err != nil {
 			return nil, fmt.Errorf("parsing acl for %s: %w", signature, err)
 		}

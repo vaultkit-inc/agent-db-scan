@@ -3,7 +3,6 @@ package catalog
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/vaultkit-inc/agent-db-scan/internal/domain"
 )
@@ -24,32 +23,18 @@ func NewObjectReader(exec Executor) *ObjectReader {
 // KindFunction object would need its own reader against pg_proc.
 var relkindToKind = map[string]domain.ObjectKind{
 	"r": domain.KindTable,
+	"p": domain.KindPartitionedTable,
 	"v": domain.KindView,
 	"m": domain.KindMaterializedView,
 	"S": domain.KindSequence,
 	"f": domain.KindForeignTable,
 }
 
-// aclPrivilegeNames maps a single aclitem privilege letter to its SQL name.
-var aclPrivilegeNames = map[byte]string{
-	'r': "SELECT",
-	'a': "INSERT",
-	'w': "UPDATE",
-	'd': "DELETE",
-	'D': "TRUNCATE",
-	'x': "REFERENCES",
-	't': "TRIGGER",
-	'X': "EXECUTE",
-	'U': "USAGE",
-	'C': "CREATE",
-	'c': "CONNECT",
-	'T': "TEMPORARY",
-}
-
 // ListObjects returns every table/view/materialized view/sequence/foreign
 // table visible to the current connection, optionally filtered to a single
-// schema (pass "" for no filter). ACL is parsed from relacl into
-// domain.ACLEntry.
+// schema (pass "" for no filter). ACL is read from relacl with aclexplode()
+// (see aclJSON). A NULL relacl yields an empty ACL: that's the owner-only
+// default, and ownership is resolved separately.
 //
 // System schemas (pg_catalog, information_schema, pg_toast*, pg_temp*) are
 // excluded by default, since Postgres grants PUBLIC read on nearly all of
@@ -61,13 +46,14 @@ func (o *ObjectReader) ListObjects(ctx context.Context, schemaFilter string, inc
         n.nspname,
         c.relname,
         c.relkind::text,
-        c.relowner::regrole::text,
-        c.relacl::text[],
+        o.rolname,
+        `+aclJSON("c.relacl")+`,
         c.relrowsecurity,
         c.relforcerowsecurity
     FROM pg_class c
     JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE c.relkind IN ('r', 'v', 'm', 'S', 'f')
+    JOIN pg_roles o     ON o.oid = c.relowner
+    WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
       AND ($1 = '' OR n.nspname = $1)
       AND (
         $1 <> ''
@@ -88,10 +74,10 @@ func (o *ObjectReader) ListObjects(ctx context.Context, schemaFilter string, inc
 	for rows.Next() {
 		var (
 			schema, name, relkind, owner string
-			aclText                      []string
+			aclJSONText                  []byte
 			rlsEnabled, rlsForced        bool
 		)
-		if err := rows.Scan(&schema, &name, &relkind, &owner, &aclText, &rlsEnabled, &rlsForced); err != nil {
+		if err := rows.Scan(&schema, &name, &relkind, &owner, &aclJSONText, &rlsEnabled, &rlsForced); err != nil {
 			return nil, err
 		}
 
@@ -100,7 +86,7 @@ func (o *ObjectReader) ListObjects(ctx context.Context, schemaFilter string, inc
 			continue // shouldn't happen given the WHERE clause, but skip rather than fail
 		}
 
-		acl, err := parseACL(aclText)
+		acl, err := decodeACL(aclJSONText)
 		if err != nil {
 			return nil, fmt.Errorf("parsing acl for %s.%s: %w", schema, name, err)
 		}
@@ -120,48 +106,4 @@ func (o *ObjectReader) ListObjects(ctx context.Context, schemaFilter string, inc
 	}
 
 	return objects, nil
-}
-
-// parseACL parses a Postgres aclitem[] (cast to text[] in the query) into
-// ACLEntry values. A NULL relacl decodes to a nil/empty aclText, which
-// correctly yields an empty, non-error result — that's the "owner-only
-// default" case, not a parse failure.
-//
-// Each element looks like "grantee=privileges/grantor", e.g.
-// "app_reader=r/app_admin", or "=r/app_admin" for a PUBLIC grant (empty
-// grantee before the '=').
-func parseACL(aclText []string) ([]domain.ACLEntry, error) {
-	entries := make([]domain.ACLEntry, 0, len(aclText))
-	for _, item := range aclText {
-		eq := strings.Index(item, "=")
-		slash := strings.LastIndex(item, "/")
-		if eq == -1 || slash == -1 || slash < eq {
-			return nil, fmt.Errorf("malformed aclitem: %q", item)
-		}
-
-		grantee := item[:eq]
-		privChars := item[eq+1 : slash]
-		grantor := item[slash+1:]
-
-		var privileges []string
-		grantOption := false
-		for i := 0; i < len(privChars); i++ {
-			c := privChars[i]
-			if c == '*' {
-				grantOption = true
-				continue
-			}
-			if name, ok := aclPrivilegeNames[c]; ok {
-				privileges = append(privileges, name)
-			}
-		}
-
-		entries = append(entries, domain.ACLEntry{
-			Grantee:     grantee, // "" means PUBLIC
-			Privileges:  privileges,
-			GrantedBy:   grantor,
-			GrantOption: grantOption,
-		})
-	}
-	return entries, nil
 }

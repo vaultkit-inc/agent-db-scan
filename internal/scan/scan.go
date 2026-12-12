@@ -55,6 +55,7 @@ func Scan(ctx context.Context, dsn string, opts Options) (rep *domain.Report, er
 		defaultACLs []catalog.DefaultACLEntry
 		rlsInfo     []domain.RLSInfo
 		sdFunctions []domain.SecurityDefinerFunction
+		schemas     []domain.Schema
 	)
 
 	err = mgr.Query(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -70,7 +71,7 @@ func Scan(ctx context.Context, dsn string, opts Options) (rep *domain.Report, er
 			return qerr
 		}
 
-		defaultACLs, qerr = catalog.NewDefaultACLReader(tx).ListDefaultACLs(ctx)
+		defaultACLs, qerr = catalog.NewDefaultACLReader(tx).ListDefaultACLs(ctx, opts.SchemaFilter)
 		if qerr != nil {
 			return qerr
 		}
@@ -82,6 +83,11 @@ func Scan(ctx context.Context, dsn string, opts Options) (rep *domain.Report, er
 
 		sdFunctions, qerr = catalog.NewFunctionReader(tx).
 			ListSecurityDefinerFunctions(ctx, opts.SchemaFilter, opts.IncludeSystemSchemas)
+		if qerr != nil {
+			return qerr
+		}
+
+		schemas, qerr = catalog.NewSchemaReader(tx).ListSchemas(ctx)
 		return qerr
 	})
 	if err != nil {
@@ -94,22 +100,40 @@ func Scan(ctx context.Context, dsn string, opts Options) (rep *domain.Report, er
 		return nil, err
 	}
 
-	isSuperuser := false
-	for _, r := range allRoles {
-		if r.Name == login {
-			isSuperuser = r.Superuser
-			break
+	setRoles, err := graph.SetRoles(login)
+	if err != nil {
+		return nil, err
+	}
+
+	// A SECURITY DEFINER function runs as its owner; rate it as
+	// superuser-owned if the owner belongs to a superuser role at all.
+	for i := range sdFunctions {
+		fn := &sdFunctions[i]
+		if fn.OwnerSuperuser {
+			continue
 		}
+		if via, ok := graph.SuperuserAncestor(fn.Object.Owner); ok {
+			fn.OwnerSuperuser = true
+			fn.OwnerSuperuserVia = via
+		}
+	}
+
+	superuserVia, isSuperuser := graph.SuperuserVia(login)
+	if superuserVia == login {
+		superuserVia = ""
 	}
 
 	input := privileges.Input{
 		Login:                    login,
 		IsSuperuser:              isSuperuser,
+		SuperuserVia:             superuserVia,
 		EffectiveRoles:           effectiveRoles,
+		SetRoles:                 setRoles,
 		Objects:                  objects,
 		DefaultACLs:              defaultACLs,
 		RLS:                      rlsInfo,
 		SecurityDefinerFunctions: sdFunctions,
+		Schemas:                  schemas,
 	}
 
 	resolver := privileges.NewResolver()
@@ -124,22 +148,29 @@ func Scan(ctx context.Context, dsn string, opts Options) (rep *domain.Report, er
 		return nil, err
 	}
 
-	indirectWritePaths, err := resolver.ResolveIndirectWritePaths(ctx, input) // new
+	indirectWritePaths, err := resolver.ResolveIndirectWritePaths(ctx, input)
 	if err != nil {
 		return nil, err
 	}
 
-	access, warnings, err := classify.NewClassifier().Classify(access, login)
+	access, warnings, err := classify.NewClassifier().Classify(access, indirectWritePaths, login)
 	if err != nil {
 		return nil, err
 	}
+
+	predefinedRoles := resolver.ResolvePredefinedRoles(input)
+	warnings = append(warnings, privileges.PredefinedRoleWarnings(login, predefinedRoles)...)
 
 	return &domain.Report{
 		Login:              login,
 		ScannedAt:          scannedAt,
+		Superuser:          isSuperuser,
+		SuperuserVia:       superuserVia,
 		Access:             access,
 		FutureAccess:       futureAccess,
 		IndirectWritePaths: indirectWritePaths,
+		PredefinedRoles:    predefinedRoles,
+		SetRoles:           setRoles,
 		Warnings:           warnings,
 	}, nil
 }
